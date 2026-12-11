@@ -94,6 +94,8 @@ class TeamRulesCfg:
     encroach: float = -0.5  # phạt mỗi bước cho vịt lấn vào vùng cấm khi đội kia giao bóng
     throw_flight_s: float = 0.8  # thời gian bay của quả ném vào sân
     throw_inset: float = 0.3  # m: điểm rơi cách mọi vạch ít nhất bấy nhiêu
+    throw_max_dist: float = 0.6  # m: điểm rơi cách chỗ bóng ra biên tối đa bấy nhiêu (ném nhẹ); 0 = rơi bất kỳ đâu trong sân
+    throw_roll_speed: float = 0.25  # m/s: đặt bóng ngay trong vạch rồi lăn vào sân; 0 = ném bổng như cũ
     gravity: float = 9.81
     return_s: float = 5.0  # sau bàn thắng: thời gian tối đa để các vịt tự chạy về vị trí
     return_tol: float = 0.12  # m: tới vị trí trong khoảng này (và đúng hướng ±0,3 rad) là xong
@@ -103,6 +105,34 @@ class TeamRulesCfg:
     pass_window_s: float = 3.0
     kick_min_speed: float = 0.4  # m/s: cú sút trúng bóng (bóng chạy nhanh hơn mức này khi sút xong)
     shot_min_speed: float = 0.5  # m/s
+
+
+@configclass
+class PerceptionCfg:
+    """Camera mô phỏng trên đầu vịt (chỉ cho actor; critic vẫn thấy bóng thật).
+
+    Bóng và vịt đối thủ chỉ thấy khi nằm trong góc nhìn và tầm xa của camera, có xác suất phát hiện, sai số tăng theo
+    khoảng cách và trễ latency_steps bước chiến thuật. Ngoài tầm nhìn vịt nhớ vị trí ước lượng cuối (bóng còn được dự
+    đoán theo vận tốc cũ thêm vel_memory_s). Đồng đội báo vị trí qua mạng nên luôn biết, có sai số định vị.
+    Không mô phỏng che khuất. Giữ nguyên số chiều quan sát để train tiếp được từ checkpoint nhìn ground truth.
+    """
+
+    enabled: bool = False
+    fov_deg: float = 100.0  # góc nhìn ngang
+    min_range: float = 0.06  # m: sát chân quá thì camera không thấy
+    max_range: float = 2.0  # m
+    detect_prob: float = 0.9  # mỗi khung hình
+    pos_noise: float = 0.01  # m
+    pos_noise_per_m: float = 0.03  # sai số thêm theo mỗi mét khoảng cách
+    vel_noise: float = 0.05  # m/s
+    self_pos_noise: float = 0.02  # m: sai số tự định vị (của mình và vị trí đồng đội báo về)
+    self_yaw_noise: float = 0.03  # rad
+    latency_steps: int = 1  # bước chiến thuật (0,1 s)
+    vel_memory_s: float = 0.5
+    search_after_s: float = 1.0  # mất dấu bóng lâu hơn thì chuyển sang tìm (xoay người quét)
+    doubt_frames: int = 3  # nhìn thẳng vào chỗ nhớ mà bấy nhiêu khung liền không thấy → nhớ sai, đi tìm
+    search_angle_deg: float = 120.0  # bóng tưởng tượng khi tìm: lệch bấy nhiêu độ (ngoài góc nhìn) về phía thấy lần cuối
+    search_radius: float = 0.4  # m
 
 
 @configclass
@@ -295,8 +325,10 @@ class TeamVecEnv(VecEnv):
         rewards: TeamRewardCfg | None = None,
         rules: TeamRulesCfg | None = None,
         stats: FieldStatsCfg | None = None,
+        perception: PerceptionCfg | None = None,
     ):
         self.env = env
+        self.percep = perception or PerceptionCfg()
         self.rew_cfg = rewards or TeamRewardCfg()
         self.rules = rules or TeamRulesCfg()
         self.stats_cfg = stats or FieldStatsCfg()
@@ -338,6 +370,18 @@ class TeamVecEnv(VecEnv):
         self.pass_from = torch.full((m,), -1, dtype=torch.long, device=self.device)  # vịt vừa sút trúng bóng
         self.pass_time = torch.zeros(m, device=self.device)
         self.prev_kicking = torch.zeros(m, self.k, dtype=torch.bool, device=self.device)
+        # Trí nhớ camera của từng vịt, trong khung đội của vịt đó (đặt lại ở mỗi trận mới).
+        self.ball_est = torch.zeros(m, self.k, 2, device=self.device)
+        self.ball_vel_est = torch.zeros(m, self.k, 2, device=self.device)
+        self.ball_unseen = torch.zeros(m, self.k, device=self.device)  # giây từ lần cuối thấy bóng
+        self.opp_est = torch.zeros(m, self.k, n, 2, device=self.device)
+        self._lag = []  # ground truth các bước trước (trễ camera)
+        self._fresh = torch.ones(m, dtype=torch.bool, device=self.device)  # trận mới: nạp trí nhớ từ ground truth
+        self.ball_seen = torch.zeros(m, self.k, dtype=torch.bool, device=self.device)
+        self.ball_search = torch.zeros(m, self.k, dtype=torch.bool, device=self.device)  # đang xoay tìm bóng
+        self.ball_doubt = torch.zeros(m, self.k, device=self.device)
+        self.search_side = torch.ones(m, self.k, device=self.device)
+        self._view = None  # marker "vịt đang nhìn gì" (show_view, chỉ để xem)
         self.env.reset()
         self._new_matches(torch.arange(m, device=self.device))
         self._obs = self._observations()
@@ -401,6 +445,8 @@ class TeamVecEnv(VecEnv):
         self.totals += torch.cat((step_stats, ev["counts"]))
         self.last_actions[dones] = 0.0
         self._obs = self._observations()
+        if self._view is not None:
+            self._draw_view()
         log = dict(extras.get("log", {}))
         live = step_stats[0].clamp_min(1.0)
         log["Soccer/ball_corner_frac"] = (step_stats[1] / live).item()
@@ -459,6 +505,7 @@ class TeamVecEnv(VecEnv):
         self.in_flight[ids] = False
         self.clock[ids] = 0.0
         self.prev_kicking[ids] = False
+        self._fresh[ids] = True
         for term in self.terms:
             term.override_mask[ids] = False
 
@@ -636,10 +683,27 @@ class TeamVecEnv(VecEnv):
         return teleported
 
     def _throw(self, ids, ball):
-        """Người vô hình ném bóng bay từ chỗ nó đang nằm tới một điểm ngẫu nhiên trong sân (bay throw_flight_s)."""
+        """Người vô hình ném bóng bay từ chỗ nó đang nằm tới một điểm ngẫu nhiên trong sân (bay throw_flight_s),
+        cách chỗ bóng ra biên không quá throw_max_dist."""
         r = self.rules
         lim = torch.tensor((self.half_x - r.throw_inset, self.half_y - r.throw_inset), device=self.device)
         target = (torch.rand(len(ids), 2, device=self.device) * 2.0 - 1.0) * lim
+        if r.throw_max_dist > 0.0:
+            entry = torch.maximum(torch.minimum(ball, lim), -lim)
+            target = entry + (target - entry).clamp(-r.throw_max_dist, r.throw_max_dist)
+        if r.throw_roll_speed > 0.0:
+            edge = torch.tensor((self.half_x - 0.05, self.half_y - 0.05), device=self.device)
+            start = torch.maximum(torch.minimum(ball, edge), -edge)
+            pose = torch.zeros(len(ids), 7, device=self.device)
+            pose[:, :2] = self.env.scene.env_origins[ids, :2] + start
+            pose[:, 2] = self.env.scene.env_origins[ids, 2] + BALL_R + 0.005
+            pose[:, 6] = 1.0
+            self.ball.write_root_pose_to_sim_index(root_pose=pose, env_ids=ids)
+            d = target - start
+            v = torch.zeros(len(ids), 6, device=self.device)
+            v[:, :2] = d / torch.linalg.norm(d, dim=-1, keepdim=True).clamp_min(1e-6) * r.throw_roll_speed
+            self.ball.write_root_velocity_to_sim_index(root_velocity=v, env_ids=ids)
+            return
         v = torch.zeros(len(ids), 6, device=self.device)
         v[:, :2] = (target - ball) / r.throw_flight_s
         v[:, 2] = r.gravity * r.throw_flight_s / 2.0
@@ -714,6 +778,144 @@ class TeamVecEnv(VecEnv):
         order = torch.linalg.norm(picked, dim=-1).argsort(dim=-1)
         return torch.gather(picked, 2, order.unsqueeze(-1).expand_as(picked))
 
+    VIEW_RAY = 0.4  # m: độ dài tia mép góc nhìn vẽ ra
+
+    def show_view(self):
+        """Vẽ trong viewer: hai tia mép góc nhìn camera của mỗi vịt (xanh dương đội A, đỏ đội B) và bóng ma ở chỗ vịt
+        nghĩ bóng đang nằm (xanh lá: đang thấy, cam: chỉ còn nhớ). Cần PerceptionCfg.enabled."""
+        import isaaclab.sim as sim_utils
+        from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
+
+        def mat(c):
+            return sim_utils.PreviewSurfaceCfg(diffuse_color=c)
+
+        ray = (self.VIEW_RAY, 0.004, 0.004)
+        cfg = VisualizationMarkersCfg(
+            prim_path="/Visuals/DuckView",
+            markers={
+                "seen": sim_utils.SphereCfg(radius=0.015, visual_material=mat((0.1, 0.9, 0.1))),
+                "memory": sim_utils.SphereCfg(radius=0.015, visual_material=mat((1.0, 0.55, 0.0))),
+                "search": sim_utils.SphereCfg(radius=0.015, visual_material=mat((0.6, 0.1, 0.9))),
+                "ray_a": sim_utils.CuboidCfg(size=ray, visual_material=mat((0.1, 0.3, 1.0))),
+                "ray_b": sim_utils.CuboidCfg(size=ray, visual_material=mat((1.0, 0.15, 0.15))),
+            },
+        )
+        self._view = VisualizationMarkers(cfg)
+        self._draw_view()
+
+    def _draw_view(self):
+        origins = self.env.scene.env_origins
+        s = self.sign[None, :, None]
+        ghost = self.ball_est * s + origins[:, None, :2]  # (M, k, 2) thế giới
+        ghost = torch.cat((ghost, torch.full_like(ghost[..., :1], BALL_R)), dim=-1).reshape(-1, 3)
+        ghost[:, 2] += origins[:, None, 2].expand(-1, self.k).reshape(-1)
+        ghost_idx = torch.where(self.ball_seen, 0, torch.where(self.ball_search, 2, 1)).reshape(-1)
+        pos = torch.stack([r.data.root_pos_w.torch[:, :2] for r in self.robots], dim=1)
+        yaw = torch.stack([r.data.heading_w.torch for r in self.robots], dim=1)
+        half = math.radians(self.percep.fov_deg) / 2
+        rays, quats = [], []
+        for side in (-1.0, 1.0):
+            a = yaw + side * half
+            d = torch.stack((torch.cos(a), torch.sin(a)), dim=-1)
+            c = pos + d * self.VIEW_RAY / 2
+            rays.append(torch.cat((c, torch.full_like(c[..., :1], 0.03)), dim=-1).reshape(-1, 3))
+            q = torch.zeros(*a.shape, 4, device=self.device)
+            q[..., 2], q[..., 3] = torch.sin(a / 2), torch.cos(a / 2)
+            quats.append(q.reshape(-1, 4))
+        ray_idx = torch.where(self.duck_team == 0, 3, 4).expand(self.matches, -1).reshape(-1).repeat(2)
+        unit = torch.tensor((0.0, 0.0, 0.0, 1.0), device=self.device).expand(ghost.shape[0], 4)
+        self._view.visualize(
+            translations=torch.cat((ghost, *rays)),
+            orientations=torch.cat((unit, *quats)),
+            marker_indices=torch.cat((ghost_idx, ray_idx)),
+        )
+
+    def _perceive(self, pos, yaw, ball, ball_vel, seen):
+        """Những gì vịt biết qua camera (PerceptionCfg), cập nhật trí nhớ. Trả về vị trí, hướng tự ước lượng, bóng
+        ước lượng (khung đội) và vị trí đồng đội / đối thủ trong khung thân (sắp theo khoảng cách)."""
+        p, dt = self.percep, self.env.step_dt
+        k_idx = torch.arange(self.k, device=self.device).unsqueeze(1)
+        self._lag.append((ball, ball_vel, seen))
+        if len(self._lag) > p.latency_steps + 1:
+            self._lag.pop(0)
+        d_ball, d_vel, d_seen = self._lag[0]
+        d_opp = d_seen[:, k_idx, self.opp_idx]  # (M, k, n, 2)
+        fresh = self._fresh
+        if bool(fresh.any()):
+            self.ball_est[fresh] = ball[fresh]
+            self.ball_vel_est[fresh] = 0.0
+            self.ball_unseen[fresh] = 0.0
+            self.ball_search[fresh] = False
+            self.ball_doubt[fresh] = 0.0
+            self.opp_est[fresh] = seen[fresh][:, k_idx, self.opp_idx]
+            fresh[:] = False
+
+        def look(target, pos_, yaw_):
+            """target (M, k, ..., 2) → (thấy được, số đo có nhiễu)."""
+            extra = target.dim() - pos_.dim()
+            for _ in range(extra):
+                pos_, yaw_ = pos_.unsqueeze(2), yaw_.unsqueeze(2)
+            rel = self._body(target - pos_, yaw_)
+            dist = torch.linalg.norm(rel, dim=-1)
+            ang = torch.atan2(rel[..., 1], rel[..., 0]).abs()
+            visible = (
+                (ang < math.radians(p.fov_deg) / 2)
+                & (dist > p.min_range)
+                & (dist < p.max_range)
+                & (torch.rand_like(dist) < p.detect_prob)
+            )
+            sigma = (p.pos_noise + p.pos_noise_per_m * dist).unsqueeze(-1)
+            return visible, target + torch.randn_like(target) * sigma
+
+        # Bóng: thấy thì đo lại, không thì dự đoán theo vận tốc cũ một lúc rồi coi như đứng yên.
+        vis, meas = look(d_ball, pos, yaw)
+        coasting = (self.ball_unseen < p.vel_memory_s).unsqueeze(-1)
+        predicted = torch.where(coasting, self.ball_est + self.ball_vel_est * dt, self.ball_est)
+        self.ball_est = torch.where(vis.unsqueeze(-1), meas, predicted)
+        self.ball_vel_est = torch.where(
+            vis.unsqueeze(-1),
+            d_vel + torch.randn_like(d_vel) * p.vel_noise,
+            torch.where(coasting, self.ball_vel_est, torch.zeros_like(self.ball_vel_est)),
+        )
+        self.ball_unseen = torch.where(vis, torch.zeros_like(self.ball_unseen), self.ball_unseen + dt)
+        self.ball_seen = vis
+        # Tìm bóng: mất dấu quá search_after_s, hoặc nhìn thẳng vào chỗ nhớ mà vài khung liền không thấy (nhớ sai) →
+        # đặt bóng "tưởng tượng" lệch ra ngoài góc nhìn về phía thấy bóng lần cuối để vịt xoay người quét.
+        rel = self._body(self.ball_est - pos, yaw)
+        dist = torch.linalg.norm(rel, dim=-1)
+        in_view = (
+            (torch.atan2(rel[..., 1], rel[..., 0]).abs() < math.radians(p.fov_deg) / 2)
+            & (dist > p.min_range)
+            & (dist < p.max_range)
+        )
+        self.ball_doubt = torch.where(vis | ~in_view, torch.zeros_like(self.ball_doubt), self.ball_doubt + 1)
+        lost = ~vis & ((self.ball_unseen > p.search_after_s) | (self.ball_doubt >= p.doubt_frames))
+        self.search_side = torch.where(
+            lost | self.ball_search, self.search_side, torch.where(rel[..., 1] >= 0, 1.0, -1.0)
+        )
+        self.ball_search = lost | (self.ball_search & ~vis)
+        a = yaw + self.search_side * math.radians(p.search_angle_deg)
+        target = pos + p.search_radius * torch.stack((torch.cos(a), torch.sin(a)), dim=-1)
+        self.ball_est = torch.where(self.ball_search.unsqueeze(-1), target, self.ball_est)
+        self.ball_vel_est = torch.where(
+            self.ball_search.unsqueeze(-1), torch.zeros_like(self.ball_vel_est), self.ball_vel_est
+        )
+        # Đối thủ: thấy thì cập nhật, không thì giữ vị trí nhớ.
+        vis_o, meas_o = look(d_opp, pos, yaw)
+        self.opp_est = torch.where(vis_o.unsqueeze(-1), meas_o, self.opp_est)
+
+        pos_o = pos + torch.randn_like(pos) * p.self_pos_noise
+        yaw_o = yaw + torch.randn_like(yaw) * p.self_yaw_noise
+        mates = seen[:, k_idx, self.mate_idx]
+        mates = mates + torch.randn_like(mates) * p.self_pos_noise
+
+        def nearest(world):
+            rel = self._body(world - pos_o.unsqueeze(2), yaw_o.unsqueeze(2))
+            order = torch.linalg.norm(rel, dim=-1).argsort(dim=-1)
+            return torch.gather(rel, 2, order.unsqueeze(-1).expand_as(rel))
+
+        return pos_o, yaw_o, self.ball_est, self.ball_vel_est, nearest(mates), nearest(self.opp_est)
+
     def _observations(self) -> TensorDict:
         pos, yaw, vel_b, ball, ball_vel = self._team_frame()
         # Vị trí mọi vịt trong khung đội của vịt quan sát: lật theo dấu của vịt quan sát.
@@ -730,18 +932,23 @@ class TeamVecEnv(VecEnv):
         down = (modes == soccer_rl.HighLevelVelocityAction.DOWN).float()
         kicking = (modes == soccer_rl.HighLevelVelocityAction.KICK).float()
         game = torch.stack((ours.float(), theirs.float(), restart_left, time_left, returning, down, kicking), dim=-1)
+        if self.percep.enabled:
+            pos_o, yaw_o, ball_o, ball_vel_o, mates, opps = self._perceive(pos, yaw, ball, ball_vel, seen)
+        else:
+            pos_o, yaw_o, ball_o, ball_vel_o = pos, yaw, ball, ball_vel
+            mates, opps = self._nearest(rel, self.mate_idx), self._nearest(rel, self.opp_idx)
         policy = torch.cat(
             (
-                pos,
-                torch.sin(yaw).unsqueeze(-1),
-                torch.cos(yaw).unsqueeze(-1),
+                pos_o,
+                torch.sin(yaw_o).unsqueeze(-1),
+                torch.cos(yaw_o).unsqueeze(-1),
                 vel_b,
-                self._body(ball - pos, yaw),
-                self._body(ball_vel, yaw),
-                self._body(goal_opp - pos, yaw),
-                self._body(-goal_opp - pos, yaw),
-                self._nearest(rel, self.mate_idx).flatten(2),
-                self._nearest(rel, self.opp_idx).flatten(2),
+                self._body(ball_o - pos_o, yaw_o),
+                self._body(ball_vel_o, yaw_o),
+                self._body(goal_opp - pos_o, yaw_o),
+                self._body(-goal_opp - pos_o, yaw_o),
+                mates.flatten(2),
+                opps.flatten(2),
                 game,
                 self.last_actions,
             ),

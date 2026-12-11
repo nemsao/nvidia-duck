@@ -41,3 +41,23 @@ gym.register(
     disable_env_checker=True,
     kwargs={"env_cfg_entry_point": f"{__name__}.soccer_team:MicroDuckSoccerTeamEnvCfg"},
 )
+
+gym.register(
+    id="IsaacContrib-Soccer-Drill-MicroDuck",
+    entry_point=f"{__name__}.soccer_rl:HierarchicalRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.drill_env_cfg:MicroDuckSoccerDrillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents:SoccerDrillPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="IsaacContrib-Soccer-Shoot-MicroDuck",
+    entry_point=f"{__name__}.soccer_rl:HierarchicalRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.shoot_env_cfg:MicroDuckSoccerShootEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents:SoccerShootPPORunnerCfg",
+    },
+)

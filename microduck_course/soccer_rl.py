@@ -32,6 +32,12 @@ class HierarchicalRLEnv(ManagerBasedRLEnv):
         self.sim.backend_manager.set_decimation(1)
         self._physics_handles_decimation = False
 
+    def _handle_physics_actions(self):
+        # Isaac Lab main (từ 11/2026) quyết định ở bước đầu và ghi đè hai cờ này: Newton tự chạy hành động và cả vòng
+        # decimation trong CUDA graph, tầng đi bộ không được gọi mỗi bước vật lý và vịt khuỵu dần.
+        self._physics_handles_actions = False
+        self._physics_handles_decimation = False
+
 
 # --- tầng hành động ---------------------------------------------------------------------------
 

@@ -33,3 +33,22 @@ class SoccerScorePPORunnerCfg(RslRlOnPolicyRunnerCfg):
         desired_kl=0.01,
         max_grad_norm=1.0,
     )
+
+
+@configclass
+class SoccerDrillPPORunnerCfg(SoccerScorePPORunnerCfg):
+    """Bài rê bóng rồi sút, nhìn bằng camera (drill_env_cfg.py)."""
+
+    max_iterations = 3000
+    experiment_name = "microduck_soccer_drill"
+
+
+@configclass
+class SoccerShootPPORunnerCfg(SoccerDrillPPORunnerCfg):
+    """Học sút (shoot_env_cfg.py): train tiếp từ não drill 160x120 đã biết rê bóng."""
+
+    max_iterations = 1500
+    run_name = "shoot"
+    resume = True
+    load_run = "2026-12-10_17-48-21"
+    load_checkpoint = "model_2999.pt"

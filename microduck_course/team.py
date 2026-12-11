@@ -28,6 +28,8 @@ parser.add_argument("--checkpoint", default=None, help="checkpoint để xem / �
 parser.add_argument("--opponent", default="scripted", help="play/eval: scripted | self | <checkpoint>")
 parser.add_argument("--seconds", type=float, default=300.0, help="eval: thời gian mô phỏng")
 parser.add_argument("--seed", type=int, default=42)
+parser.add_argument("--duck_cam", type=int, default=-1, help="play: hiện hình camera thật của vịt số này (0..2N-1) ở cổng thứ hai")
+parser.add_argument("--camera", action="store_true", help="actor chỉ thấy bóng/đối thủ qua camera mô phỏng (PerceptionCfg)")
 add_launcher_args(parser)
 parser.set_defaults(device=None)
 args, hydra_args = parser.parse_known_args()
@@ -48,12 +50,40 @@ from isaaclab_tasks.contrib.microduck_course.mappo import (  # noqa: E402
     MappoTrainer,
     load_brains,
 )
-from isaaclab_tasks.contrib.microduck_course.soccer_team import TASK, TeamVecEnv  # noqa: E402
+from isaaclab_tasks.contrib.microduck_course.soccer_team import TASK, PerceptionCfg, TeamVecEnv  # noqa: E402
 
 env_cfg, _ = resolve_task_config(TASK, "")
 if args.num_envs is not None:
     env_cfg.scene.num_envs = args.num_envs
 env_cfg.seed = args.seed
+if args.mode == "play" and args.duck_cam >= 0:
+    # Camera RGB thật gắn trên thân vịt duck_cam (nhìn về trước, góc ngang 100° như PerceptionCfg).
+    # Viser thứ hai (cổng 8081 trong container) chỉ hiện hình camera này; sân 3D vẫn ở cổng 8080.
+    import isaaclab.sim as sim_utils
+    from isaaclab.sensors import CameraCfg
+    from isaaclab.visualizers.visualizer_cfg import VisualizerCfg
+    from isaaclab_visualizers.viser.viser_visualizer_cfg import ViserBackendCfg
+
+    cam_path = f"{{ENV_REGEX_NS}}/Robot_{args.duck_cam}/trunk_base/DuckCam"
+    env_cfg.scene.duck_cam = CameraCfg(
+        prim_path=cam_path,
+        offset=CameraCfg.OffsetCfg(pos=(0.04, 0.0, 0.07), rot=(0.0, 0.0, 0.0, 1.0), convention="world"),
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length=8.8, horizontal_aperture=20.955, clipping_range=(0.02, 10.0)
+        ),
+        data_types=["rgb"],
+        width=480,
+        height=320,
+    )
+    env_cfg.sim.visualizer_cfgs = [
+        VisualizerCfg(backend=ViserBackendCfg(port=8080)),
+        VisualizerCfg(
+            backend=ViserBackendCfg(port=8081),
+            streaming_view=True,
+            streaming_sensor_prim_path=cam_path,
+            streaming_envs=[0],
+        ),
+    ]
 args.device = env_cfg.sim.device
 cfg = MappoCfg()
 if args.max_iterations is not None:
@@ -81,7 +111,9 @@ def team_actions(trainer: MappoTrainer, obs):
 
 with launch_simulation(env_cfg, args):
     env = gym.make(TASK, cfg=env_cfg).unwrapped
-    vec = TeamVecEnv(env, args.team_size)
+    vec = TeamVecEnv(env, args.team_size, perception=PerceptionCfg(enabled=args.camera))
+    if args.mode == "play" and args.camera:
+        vec.show_view()
     name = f"microduck_soccer_{args.team_size}v{args.team_size}"
     print(f"[TEAM] {args.team_size} đấu {args.team_size}: {env.num_envs} trận, {vec.num_envs} vịt, mỗi vịt đội A một não", flush=True)
     if args.mode == "train":

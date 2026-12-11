@@ -97,7 +97,7 @@ def field_layout(
     return items
 
 
-def ball_cfg(radius=BALL_R, mass=0.06):
+def ball_cfg(radius=BALL_R, mass=0.06, color=(1.0, 1.0, 1.0)):
     """Bóng Ø8 cm, 60 g (so với vịt cao ~20 cm), là quả cầu toán học, mỗi môi trường một quả.
     Trận đồng đội dùng bóng Ø7 cm, 15 g như bóng Pollen train kỹ năng sút.
 
@@ -111,7 +111,7 @@ def ball_cfg(radius=BALL_R, mass=0.06):
             rigid_props=sim_utils.RigidBodyPropertiesCfg(),
             mass_props=sim_utils.MassPropertiesCfg(mass=mass),
             collision_props=sim_utils.CollisionPropertiesCfg(),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.0, 1.0, 1.0), roughness=0.4),
+            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color, roughness=0.4),
         ),
         init_state=RigidObjectCfg.InitialStateCfg(pos=(0.0, 0.0, radius + 0.005)),
     )
