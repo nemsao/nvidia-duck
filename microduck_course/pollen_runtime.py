@@ -35,6 +35,7 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self.head_cmd = torch.zeros(n, 4, device=self.device)  # neck_pitch, head_pitch, head_yaw, head_roll (so với tư thế gốc)
         self._body_cmd = torch.zeros(n, 6, device=self.device)
         self.kicks_started = torch.zeros(n, device=self.device)
+        self.gaze_enabled = True  # check_falls.py: tắt để so số lần ngã khi đầu đứng yên
         self.camera_hook = None  # real_env_cfg.perceive gắn vào: đặt camera theo đầu ở nhịp tầng dưới, ngay trước bước vật lý
         cfg.low_level_observations.head_pose_commands.func = lambda dummy_env: self.head_cmd
         cfg.low_level_observations.head_pose_commands.params = dict()
@@ -98,6 +99,9 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         """Đầu nhìn vào vật (bóng hoặc khung thành theo ước lượng); chưa biết vật ở đâu thì quét ngang."""
         c = self.cfg
         n = self.num_envs
+        if not self.gaze_enabled:
+            self.head_cmd.zero_()
+            return
         if p is None:
             target, known, height = torch.zeros(n, 2, device=self.device), torch.zeros(n, dtype=torch.bool, device=self.device), BALL_R
         else:
