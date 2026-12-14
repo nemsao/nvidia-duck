@@ -222,9 +222,13 @@ class HighLevelVelocityAction(ActionTerm):
                     actions = torch.where((self.mode == self.KICK)[:, None], kick, actions)
                 self.low_level_actions[:] = actions
             self._joint_term.process_actions(self.low_level_actions)
+            self._shape_targets()
             self._counter = 0
         self._joint_term.apply_actions()
         self._counter += 1
+
+    def _shape_targets(self):
+        """Chỗ để lớp con đổi góc đặt khớp vừa tính ở nhịp tầng dưới (mặc định giữ nguyên)."""
 
     def reset(self, env_ids=None):
         self._joint_term.reset(env_ids)

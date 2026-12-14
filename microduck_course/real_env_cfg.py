@@ -129,10 +129,13 @@ class perceive(ManagerTermBase):
             ball_xy, seen = self.model.ball(ball_w, robot_w, cam_pos, cam_quat, origin[:, 2] + BALL_R)
             post_xy, post_seen = self.model.posts(posts_w, robot_w, cam_pos, cam_quat, origin[:, 2])
             self.last = {}
-        self.last.update(ball_xy=ball_xy - origin[:, :2], seen=seen, ball_true=ball_w[:, :2] - origin[:, :2])
         e = self.est
-        e.see_ball(soccer_rl._to_body(ball_xy - robot_w, yaw), seen, dt)
+        ball_b = soccer_rl._to_body(ball_xy - robot_w, yaw)
+        e.see_ball(ball_b, seen, dt)
         rel_posts = torch.stack([soccer_rl._to_body(post_xy[:, j] - robot_w, yaw) for j in range(4)], 1)
+        # Những gì robot thật có ở bước này (check_intent.py đưa cho intent client): tư thế odometry, bóng và cột trong khung thân.
+        self.last.update(ball_xy=ball_xy - origin[:, :2], seen=seen, ball_true=ball_w[:, :2] - origin[:, :2], ball_b=ball_b,
+                         posts_b=rel_posts, posts_seen=post_seen, odom=e.odom.clone())
         e.see_goal(rel_posts[:, 0:2], post_seen[:, 0:2], attack=True)
         e.see_goal(rel_posts[:, 2:4], post_seen[:, 2:4], attack=False)
 

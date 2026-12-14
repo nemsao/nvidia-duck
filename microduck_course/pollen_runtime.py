@@ -37,6 +37,10 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self.kicks_started = torch.zeros(n, device=self.device)
         self.gaze_enabled = True  # check_falls.py: tắt để so số lần ngã khi đầu đứng yên
         self.camera_hook = None  # real_env_cfg.perceive gắn vào: đặt camera theo đầu ở nhịp tầng dưới, ngay trước bước vật lý
+        head = torch.tensor([("neck" in j) or ("head" in j) for j in self._joint_term._joint_names], device=self.device)
+        self._lowpass = torch.where(head, cfg.head_lowpass, cfg.legs_lowpass)
+        self._prev_targets = torch.zeros(n, len(head), device=self.device)
+        self._fresh = torch.ones(n, dtype=torch.bool, device=self.device)
         cfg.low_level_observations.head_pose_commands.func = lambda dummy_env: self.head_cmd
         cfg.low_level_observations.head_pose_commands.params = dict()
         cfg.low_level_observations.body_pose_commands.func = lambda dummy_env: self._body_cmd
@@ -121,6 +125,20 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         if self.camera_hook is not None and self._counter == 1:  # vừa chạy một nhịp tầng dưới
             self.camera_hook()
 
+    def _shape_targets(self):
+        """Góc đặt khớp như robotd trên robot thật (control.rs), khi bật robotd_targets: góc gốc + walk_action_scale × tác
+        động, rồi lọc thông thấp y = a·x + (1 − a)·y_trước ở 50 Hz (a = 0,5 cho đầu, 0,7 cho chân; nhịp đầu không lọc).
+        Pollen train velstand với hệ số 1,0 và không lọc. Quan sát vẫn nhận tác động thô, như robotd."""
+        if not self.cfg.robotd_targets:
+            return
+        jt = self._joint_term
+        t = jt._processed_actions
+        t[:] = jt._offset + self.cfg.walk_action_scale * (t - jt._offset)
+        prev = torch.where(self._fresh[:, None], t, self._prev_targets)
+        t[:] = self._lowpass * t + (1.0 - self._lowpass) * prev
+        self._prev_targets[:] = t
+        self._fresh[:] = False
+
     def reset(self, env_ids=None):
         super().reset(env_ids)
         ids = slice(None) if env_ids is None else env_ids
@@ -130,6 +148,7 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self._target[ids] = 0.0
         self.head_cmd[ids] = 0.0
         self._delay[ids] = torch.randint(1, self.cfg.max_delay_steps + 1, (k,), device=self.device)
+        self._fresh[ids] = True
 
 
 @configclass
@@ -152,3 +171,7 @@ class PollenRuntimeActionCfg(soccer_rl.HighLevelVelocityActionCfg):
     sweep_yaw: float = 1.0
     sweep_pitch: float = 0.3
     sweep_period_s: float = 4.0
+    robotd_targets: bool = False  # góc đặt khớp như robotd trên robot thật (eval_soccer.py --robotd_targets)
+    walk_action_scale: float = 0.9  # policy.action_scale khi đi (robotd.toml); lúc đứng robotd dùng 1,0
+    head_lowpass: float = 0.5  # policy.head_lowpass
+    legs_lowpass: float = 0.7  # policy.legs_lowpass

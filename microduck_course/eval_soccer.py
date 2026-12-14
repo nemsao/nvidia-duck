@@ -39,6 +39,8 @@ parser.add_argument("--episode_s", type=float, default=120.0)
 parser.add_argument("--seed", type=int, default=42)
 parser.add_argument("--stress", action="store_true", help="điều kiện khắc nghiệt (bài sát robot thật): trễ, nhiễu, trôi gấp đôi, "
                     "góc nhìn 62°, ma sát chân 0,4-1,6")
+parser.add_argument("--robotd_targets", type=float, default=None, metavar="SCALE",
+                    help="góc đặt khớp như robotd trên robot thật: tác động nhân SCALE (0,9 khi đi), lọc đầu 0,5 / chân 0,7")
 add_launcher_args(parser)
 parser.set_defaults(device=None, visualizer=["none"])
 args, hydra_args = setup_preset_cli(parser, None)
@@ -59,6 +61,9 @@ if args.stress:
     env_cfg.actions.joint_pos.max_delay_steps = 4  # trễ lệnh 20-80 ms thay cho 20-40 ms
     for key in ("static_friction_range", "dynamic_friction_range"):
         env_cfg.events.foot_friction.params[key] = (0.4, 1.6)
+if args.robotd_targets is not None:
+    env_cfg.actions.joint_pos.robotd_targets = True
+    env_cfg.actions.joint_pos.walk_action_scale = args.robotd_targets
 args.device = env_cfg.sim.device
 
 with launch_simulation(env_cfg, args):

@@ -8,7 +8,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 logs="$HOME/Documents/Codex/isaaclab/logs"
 docker rm -f isaac-lab-eval >/dev/null 2>&1 || true
 docker run -d --name isaac-lab-eval --device nvidia.com/gpu=all --shm-size 8g \
-  -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -e EVAL_COMMIT="$(cat "$here/SYNCED_FROM" 2>/dev/null || echo unknown)" \
+  -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -e REAL_CAM_HFOV -e EVAL_COMMIT="$(cat "$here/SYNCED_FROM" 2>/dev/null || echo unknown)" \
   -w /workspace/isaaclab -v "$logs":/workspace/isaaclab/logs \
   -v "$here/microduck_course":/workspace/isaaclab/source/isaaclab_tasks/isaaclab_tasks/contrib/microduck_course:ro \
   -v "$HOME/Documents/Codex/simready":/simready:ro -v "$HOME/Documents/Codex/simready_static":/simready_static:ro \
