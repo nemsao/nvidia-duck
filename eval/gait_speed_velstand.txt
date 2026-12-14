@@ -1,0 +1,15 @@
+# check_pollen.py --test speed --num_envs 384 --seconds 15 --policy velstand.pt (commit b9ac19e, 2026-12-14)
+# velstand.pt = Pollen microduck-policies tải 2026-10-30 (microduck_rl 3750776, ckpt 2749). So với velstand_policy.md (bản bánh răng kim loại): lệnh 0,2/0,4 → 0,09/0,19 m/s; quay ±1,0 → +0,90/−0,88 rad/s
+[POLLEN] tốc độ velstand.pt: 384 vịt, 15 s, đo từ giây 3
+[POLLEN]   lệnh vx +0.1 vy +0.0 quay +0.0 → đạt vx +0.002 vy +0.000 quay +0.001 (2% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.2 vy +0.0 quay +0.0 → đạt vx +0.094 vy +0.015 quay -0.005 (47% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.3 vy +0.0 quay +0.0 → đạt vx +0.139 vy +0.014 quay +0.049 (46% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.4 vy +0.0 quay +0.0 → đạt vx +0.194 vy +0.020 quay +0.077 (48% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.1 quay +0.0 → đạt vx -0.000 vy +0.000 quay -0.000 (0% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.2 quay +0.0 → đạt vx +0.007 vy +0.011 quay +0.008 (6% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.3 quay +0.0 → đạt vx +0.017 vy +0.067 quay +0.054 (22% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.0 quay +0.5 → đạt vx +0.028 vy -0.001 quay +0.482 (96% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.0 quay +0.8 → đạt vx +0.021 vy -0.011 quay +0.845 (106% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.0 quay +1.0 → đạt vx +0.038 vy -0.019 quay +1.062 (106% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.0 quay -1.0 → đạt vx +0.011 vy +0.033 quay -0.883 (88% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.2 vy +0.0 quay +0.5 → đạt vx +0.101 vy +0.002 quay +0.534 (107% lệnh), ngã 0/32
