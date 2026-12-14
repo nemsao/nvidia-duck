@@ -61,3 +61,13 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{__name__}.agents:SoccerShootPPORunnerCfg",
     },
 )
+
+gym.register(
+    id="IsaacContrib-Soccer-Dribble-MicroDuck",
+    entry_point=f"{__name__}.soccer_rl:HierarchicalRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.dribble_env_cfg:MicroDuckSoccerDribbleEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents:SoccerDribblePPORunnerCfg",
+    },
+)

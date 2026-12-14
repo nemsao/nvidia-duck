@@ -52,3 +52,14 @@ class SoccerShootPPORunnerCfg(SoccerDrillPPORunnerCfg):
     resume = True
     load_run = "2026-12-10_17-48-21"
     load_checkpoint = "model_2999.pt"
+
+
+@configclass
+class SoccerDribblePPORunnerCfg(SoccerDrillPPORunnerCfg):
+    """Rê bóng về khung nhanh, chắc (dribble_env_cfg.py): train tiếp từ não shoot model_4499."""
+
+    max_iterations = 1500
+    run_name = "dribble"
+    resume = True
+    load_run = "2026-12-11_01-14-11_shoot"
+    load_checkpoint = "model_4499.pt"
