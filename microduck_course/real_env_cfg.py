@@ -19,10 +19,12 @@ import torch
 
 import isaaclab.sim as sim_utils
 from isaaclab.envs import mdp
+from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ManagerTermBase
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
+from isaaclab.managers import SceneEntityCfg
 from isaaclab.sensors import CameraCfg
 from isaaclab.utils.configclass import configclass
 
@@ -170,6 +172,8 @@ class perceive(ManagerTermBase):
         rel = e.to_body(e.ball)
         to_goal = e.to_body(e.goal) - rel
         facing = (e.goal_age < GOAL_MEMORY_S) & (torch.atan2(to_goal[:, 1], to_goal[:, 0]).abs() <= math.radians(heading_deg))
+        if heading_deg >= 180.0:  # không đòi hướng khung (chế độ đá bóng gốc của Pollen): sút cả khi chưa biết khung ở đâu
+            facing = torch.ones_like(facing)
         return rel, e.ball_age < 0.35, facing
 
     def gaze_view(self, goal_mode):
@@ -294,6 +298,19 @@ class MicroDuckSoccerRealEnvCfg(MicroDuckSoccerDrillEnvCfg):
         super().__post_init__()
         self.episode_length_s = 120.0
         self.scene.duck_cam = None
+        # Bóng thật chưa rõ khối lượng (Pollen chỉ ghi bóng train 15 g): ±20%; ma sát quanh 0,5 của ball.xml.
+        self.events.ball_mass = EventTerm(
+            func=mdp.randomize_rigid_body_mass,
+            mode="startup",
+            params={"asset_cfg": SceneEntityCfg("ball"), "mass_distribution_params": (0.8, 1.2), "operation": "scale",
+                    "recompute_inertia": True},
+        )
+        self.events.ball_material = EventTerm(
+            func=mdp.randomize_rigid_body_material,
+            mode="startup",
+            params={"asset_cfg": SceneEntityCfg("ball"), "static_friction_range": (0.3, 0.8),
+                    "dynamic_friction_range": (0.3, 0.8), "restitution_range": (0.0, 0.3), "num_buckets": 64},
+        )
         for name, cfg in field_layout(
             root="{ENV_REGEX_NS}/Field", visuals=False, goal_colors={1: YELLOW, -1: BLUE}, bar_color=WHITE
         ):

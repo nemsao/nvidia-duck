@@ -47,12 +47,13 @@ class CameraRig:
         self.rot = torch.tensor(CAM_QUAT, device=device).expand(num_envs, 4)
         self.hfov = torch.full((num_envs,), math.radians(HFOV_DEG[0]), device=device)
         self.bias = torch.zeros(num_envs, 2, device=device)  # sai số cố định (lệch phương vị, lệch chúc) rad
+        self.bias_deg = 1.0  # độ rơ khớp đầu: mỗi lượt lệch đều trong ±1°
 
-    def reset(self, ids, hfov_choices=HFOV_DEG, bias_deg: float = 1.0):
+    def reset(self, ids, hfov_choices=HFOV_DEG):
         k = len(ids) if not isinstance(ids, slice) else self.n
         pick = torch.randint(len(hfov_choices), (k,), device=self.device)
         self.hfov[ids] = torch.tensor([math.radians(h) for h in hfov_choices], device=self.device)[pick]
-        self.bias[ids] = (torch.rand(k, 2, device=self.device) * 2 - 1) * math.radians(bias_deg)
+        self.bias[ids] = (torch.rand(k, 2, device=self.device) * 2 - 1) * math.radians(self.bias_deg)
 
     def pose(self):
         pos = self.robot.data.body_pos_w.torch[:, self.head]
@@ -205,20 +206,22 @@ class Estimator:
         self.ball, self.ball_vel, self.ball_age = z(2), z(2), torch.full((num_envs,), 1e3, device=device)
         self.goal, self.axis, self.goal_age = z(2), z(2), torch.full((num_envs,), 1e3, device=device)
         self.axis[:, 0] = 1.0
+        # Sai số odometry: tỷ lệ ±5% và trôi góc ±0,5°/s mỗi lượt, nhiễu mỗi bước (bộ đánh giá --stress nhân đôi).
+        self.scale_err, self.yaw_bias_deg_s, self.noise_v, self.noise_w = 0.05, 0.5, 0.02, 0.05
 
-    def reset(self, ids, scale_err: float = 0.05, yaw_bias_deg_s: float = 0.5):
+    def reset(self, ids):
         k = len(ids) if not isinstance(ids, slice) else self.n
         self.odom[ids] = 0.0
-        self.scale[ids] = 1 + (torch.rand(k, device=self.device) * 2 - 1) * scale_err
-        self.yaw_bias[ids] = (torch.rand(k, device=self.device) * 2 - 1) * math.radians(yaw_bias_deg_s)
+        self.scale[ids] = 1 + (torch.rand(k, device=self.device) * 2 - 1) * self.scale_err
+        self.yaw_bias[ids] = (torch.rand(k, device=self.device) * 2 - 1) * math.radians(self.yaw_bias_deg_s)
         self.ball_vel[ids] = 0.0
         self.ball_age[ids] = 1e3
         self.goal_age[ids] = 1e3
 
-    def step_odometry(self, vel_b, yaw_rate, dt: float, noise_v: float = 0.02, noise_w: float = 0.05):
+    def step_odometry(self, vel_b, yaw_rate, dt: float):
         """Đo vận tốc thân (khung thân) có nhiễu, cộng vào tư thế odometry. Trả vận tốc đo được (vx, vy, wz)."""
-        v = vel_b * self.scale.unsqueeze(-1) + torch.randn_like(vel_b) * noise_v
-        w = yaw_rate + self.yaw_bias + torch.randn_like(yaw_rate) * noise_w
+        v = vel_b * self.scale.unsqueeze(-1) + torch.randn_like(vel_b) * self.noise_v
+        w = yaw_rate + self.yaw_bias + torch.randn_like(yaw_rate) * self.noise_w
         c, s = torch.cos(self.odom[:, 2]), torch.sin(self.odom[:, 2])
         self.odom[:, 0] += (c * v[:, 0] - s * v[:, 1]) * dt
         self.odom[:, 1] += (s * v[:, 0] + c * v[:, 1]) * dt

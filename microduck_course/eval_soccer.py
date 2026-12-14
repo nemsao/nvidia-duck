@@ -29,11 +29,16 @@ from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 parser = argparse.ArgumentParser()
 parser.add_argument("--name", required=True, help="tên lần chạy, cũng là tên file JSON")
 parser.add_argument("--task", default="IsaacContrib-Soccer-Drill-MicroDuck")
-parser.add_argument("--policy", choices=["rsl_rl", "chase"], default="rsl_rl")
+parser.add_argument("--policy", choices=["rsl_rl", "chase", "pollen", "pollen_aim"], default="rsl_rl")
 parser.add_argument("--checkpoint", default="", help="model_*.pt của rsl_rl (khi --policy rsl_rl)")
+parser.add_argument("--pollen_limits", nargs=3, type=float, default=[0.2, 0.1, 0.8], metavar=("VX", "VY", "WZ"),
+                    help="vx_max, vy_max, vyaw_max của [soccer] trong robotd.toml (khi --policy pollen / pollen_aim)")
+parser.add_argument("--pollen_search", type=float, default=0.5, help="search_vyaw (rad/s) khi chưa thấy bóng")
 parser.add_argument("--num_envs", type=int, default=512)
 parser.add_argument("--episode_s", type=float, default=120.0)
 parser.add_argument("--seed", type=int, default=42)
+parser.add_argument("--stress", action="store_true", help="điều kiện khắc nghiệt (bài sát robot thật): trễ, nhiễu, trôi gấp đôi, "
+                    "góc nhìn 62°, ma sát chân 0,4-1,6")
 add_launcher_args(parser)
 parser.set_defaults(device=None, visualizer=["none"])
 args, hydra_args = setup_preset_cli(parser, None)
@@ -50,6 +55,10 @@ env_cfg, agent_cfg = resolve_task_config(args.task, "rsl_rl_cfg_entry_point")
 env_cfg.scene.num_envs = args.num_envs
 env_cfg.seed = args.seed
 env_cfg.episode_length_s = args.episode_s
+if args.stress:
+    env_cfg.actions.joint_pos.max_delay_steps = 4  # trễ lệnh 20-80 ms thay cho 20-40 ms
+    for key in ("static_friction_range", "dynamic_friction_range"):
+        env_cfg.events.foot_friction.params[key] = (0.4, 1.6)
 args.device = env_cfg.sim.device
 
 with launch_simulation(env_cfg, args):
@@ -74,6 +83,13 @@ with launch_simulation(env_cfg, args):
         return slice(start, start + dims[i][0])
 
     ball_sl, goal_sl = term_slice("ball"), term_slice("goal")
+    if args.stress:
+        p = u.perception
+        p.hfov_choices = (62.0,)
+        p.model.pixel_noise, p.model.jitter, p.model.miss = 2 * p.model.pixel_noise, 2 * p.model.jitter, 0.1
+        p.rig.bias_deg = 2 * p.rig.bias_deg
+        p.est.scale_err, p.est.yaw_bias_deg_s = 2 * p.est.scale_err, 2 * p.est.yaw_bias_deg_s
+        p.est.noise_v, p.est.noise_w = 2 * p.est.noise_v, 2 * p.est.noise_w
     camera = ball_sl is not None and ball_sl.stop - ball_sl.start == 6  # ball_camera: vị trí, vận tốc, đang thấy, mất dấu
 
     def chase(obs):
@@ -101,6 +117,15 @@ with launch_simulation(env_cfg, args):
         runner = create_rsl_rl_runner(env, agent_cfg, inference=True)
         runner.load(args.checkpoint, map_location=dev)
         policy = runner.get_inference_policy(device=dev)
+    elif args.policy in ("pollen", "pollen_aim"):
+        from isaaclab_tasks.contrib.microduck_course.pollen_soccer import PollenSoccer
+
+        if args.policy == "pollen":
+            skills.cfg.kick_heading_deg = 180.0  # Pollen không ngắm khung: sút theo hướng đang quay mặt
+        policy = PollenSoccer(
+            n, dev, ball_sl, goal_sl, term_slice("skill"), skills.cfg.command_scale, args.pollen_limits,
+            aim=args.policy == "pollen_aim", action_dim=u.action_manager.total_action_dim, search_vyaw=args.pollen_search,
+        )
     else:
         policy = chase
 
@@ -164,6 +189,7 @@ with launch_simulation(env_cfg, args):
         "episodes": int(done.sum()),
         "episode_s": args.episode_s,
         "seed": args.seed,
+        "stress": args.stress,
         "goal_rate": p,
         "goal_rate_se": math.sqrt(p * (1 - p) / max(int(done.sum()), 1)),
         "goal_rate_by_s": {f"{t:g}": share(goals & (seconds <= t + 1e-6)) for t in MARKS_S if t <= args.episode_s},
