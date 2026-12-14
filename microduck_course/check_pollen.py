@@ -5,7 +5,9 @@
                   đứng dậy. In tỷ lệ đứng dậy và thời gian.
   --test kick   : vịt đứng, bóng 70 mm / 15 g ngay trước chân sút; chạy ball_kick_<foot>.pt 0,5 s rồi velstand.pt.
                   In tốc độ, hướng bóng, quãng đường và số vịt ngã.
-Dùng thân va chạm toàn phần (MICRODUCK_ALLCOLLISIONS_CFG) cho getup / kick như bài train của Pollen.
+  --test speed  : mỗi nhóm vịt một lệnh cố định (tiến, ngang, quay); đo vận tốc thực đạt được của --policy từ giây
+                  thứ 3, để so với số Pollen công bố (velstand_policy.md: lệnh 0,2 / 0,4 m/s → 0,09 / 0,19 m/s).
+Dùng thân va chạm toàn phần (MICRODUCK_ALLCOLLISIONS_CFG) cho getup / kick / speed như bài train của Pollen.
 """
 
 import argparse
@@ -25,7 +27,8 @@ TASK = "IsaacContrib-Velocity-Flat-MicroDuck"
 CMD = slice(48, 61)  # lệnh vận tốc, tư thế đầu, tư thế thân trong 61 chiều quan sát
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--test", choices=["walk", "getup", "kick"], required=True)
+parser.add_argument("--test", choices=["walk", "getup", "kick", "speed"], required=True)
+parser.add_argument("--policy", default="velstand.pt", help="speed: não đi bộ cần đo (trong policies/)")
 parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--seconds", type=float, default=20.0)
 parser.add_argument("--foot", choices=["left", "right"], default="right")
@@ -152,6 +155,38 @@ with launch_simulation(env_cfg, args):
                   f"chậm nhất {float(times.max()) if len(times) else float('nan'):.2f} s", flush=True)
         ok = ~torch.isnan(got_up)
         print(f"[POLLEN] tổng: {int(ok.sum())}/{n} = {float(ok.float().mean()):.0%}", flush=True)
+
+    elif args.test == "speed":
+        cmds = [(0.1, 0, 0), (0.2, 0, 0), (0.3, 0, 0), (0.4, 0, 0), (0, 0.1, 0), (0, 0.2, 0), (0, 0.3, 0),
+                (0, 0, 0.5), (0, 0, 0.8), (0, 0, 1.0), (0, 0, -1.0), (0.2, 0, 0.5)]
+        policy = load(args.policy)
+        group = torch.arange(n, device=dev) % len(cmds)
+        cmd = torch.tensor(cmds, device=dev, dtype=torch.float32)[group]
+        settle = 3.0
+        total = torch.zeros(n, 3, device=dev)
+        count = 0
+        worst_tilt = torch.zeros(n, device=dev)
+        for k in range(int(args.seconds / dt)):
+            o = obs["policy"].clone()
+            o[:, CMD] = 0.0
+            o[:, CMD.start : CMD.start + 3] = cmd
+            with torch.no_grad():
+                obs, *_ = env.step(policy(o))
+            worst_tilt = torch.maximum(worst_tilt, tilt_deg(robot))
+            if (k + 1) * dt >= settle:
+                total += torch.cat((robot.data.root_lin_vel_b.torch[:, :2], robot.data.root_ang_vel_b.torch[:, 2:3]), -1)
+                count += 1
+        mean = total / max(count, 1)
+        fell = worst_tilt > 60.0
+        print(f"[POLLEN] tốc độ {args.policy}: {n} vịt, {args.seconds:.0f} s, đo từ giây {settle:.0f}", flush=True)
+        for j, c in enumerate(cmds):
+            sel = group == j
+            ok = sel & ~fell
+            m = mean[ok].mean(0) if ok.any() else torch.full((3,), float("nan"))
+            axis = max(range(3), key=lambda i: abs(c[i]))
+            print(f"[POLLEN]   lệnh vx {c[0]:+.1f} vy {c[1]:+.1f} quay {c[2]:+.1f} → đạt vx {float(m[0]):+.3f} vy "
+                  f"{float(m[1]):+.3f} quay {float(m[2]):+.3f} ({float(m[axis]) / c[axis]:.0%} lệnh), "
+                  f"ngã {int((sel & fell).sum())}/{int(sel.sum())}", flush=True)
 
     else:
         ball = u.scene["ball"]
