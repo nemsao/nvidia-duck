@@ -29,6 +29,7 @@ CMD = slice(48, 61)  # lệnh vận tốc, tư thế đầu, tư thế thân tro
 parser = argparse.ArgumentParser()
 parser.add_argument("--test", choices=["walk", "getup", "kick", "speed"], required=True)
 parser.add_argument("--policy", default="velstand.pt", help="speed: não đi bộ cần đo (trong policies/)")
+parser.add_argument("--policy_dir", default="", help="bộ não trong policies/<thư mục>, vd. pollen_v10 (mặc định policies/)")
 parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--seconds", type=float, default=20.0)
 parser.add_argument("--foot", choices=["left", "right"], default="right")
@@ -43,7 +44,7 @@ import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.assets import RigidObjectCfg  # noqa: E402
 from isaaclab_assets.robots.microduck import MICRODUCK_ALLCOLLISIONS_CFG  # noqa: E402
 
-POLICIES = os.path.join(os.path.dirname(__file__), "policies")
+POLICIES = os.path.join(os.path.dirname(__file__), "policies", args.policy_dir)
 
 env_cfg, _ = resolve_task_config(TASK, "")
 env_cfg.scene.num_envs = args.num_envs

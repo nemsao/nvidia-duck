@@ -1,0 +1,5 @@
+Não chính thức của Pollen Robotics, huggingface.co/pollen-robotics/microduck-policies thẻ v10
+(commit 236d1835b03ac7b45d962efbf2fe3a6940206112, 12/11/2026, Apache-2.0). SHA-256 của file .onnx trong SHA256SUMS.
+manifest.json: giao kèo 61 chiều quan sát, 14 khớp, 50 Hz. velstand = v7 (Mjlab-VelStand-Rough-Backlash-MicroDuck,
+run j4i6yoq2, checkpoint 1250), khác velstand.pt cũ ở policies/ (tải 30/10/2026). ball_kick_left / right giống hệt bản cũ.
+File .pt đổi từ .onnx bằng pollen_onnx.py (sai lệch < 2e-5). Đo trong Isaac Lab: eval/gait_speed_velstand_v10.txt.

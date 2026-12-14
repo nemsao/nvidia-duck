@@ -1,0 +1,30 @@
+# check_pollen.py --policy_dir pollen_v10 (velstand v10 = Pollen v7 j4i6yoq2@1250, kick giống bản cũ), 2026-12-14
+# speed: --num_envs 384 --seconds 15; getup: --num_envs 100 --seconds 6; kick: --num_envs 32 mỗi chân
+[POLLEN] tốc độ velstand.pt: 384 vịt, 15 s, đo từ giây 3
+[POLLEN]   lệnh vx +0.1 vy +0.0 quay +0.0 → đạt vx +0.009 vy +0.002 quay +0.004 (9% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.2 vy +0.0 quay +0.0 → đạt vx +0.103 vy +0.011 quay +0.048 (52% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.3 vy +0.0 quay +0.0 → đạt vx +0.158 vy +0.012 quay +0.055 (53% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.4 vy +0.0 quay +0.0 → đạt vx +0.223 vy +0.019 quay -0.013 (56% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.1 quay +0.0 → đạt vx +0.000 vy +0.000 quay -0.000 (0% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.2 quay +0.0 → đạt vx +0.009 vy +0.015 quay +0.045 (7% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.3 quay +0.0 → đạt vx +0.023 vy +0.058 quay +0.112 (19% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.0 quay +0.5 → đạt vx +0.005 vy +0.002 quay +0.037 (7% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.0 quay +0.8 → đạt vx +0.022 vy +0.004 quay +0.246 (31% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.0 quay +1.0 → đạt vx +0.035 vy +0.004 quay +0.481 (48% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.0 vy +0.0 quay -1.0 → đạt vx +0.030 vy +0.022 quay -0.467 (47% lệnh), ngã 0/32
+[POLLEN]   lệnh vx +0.2 vy +0.0 quay +0.5 → đạt vx +0.094 vy +0.006 quay +0.290 (58% lệnh), ngã 0/32
+[POLLEN] đứng dậy: 100 vịt, 6 s, lệnh 0 (đứng yên đủ 1 s mới tính)
+[POLLEN]   nằm sấp      : nghiêng lúc đầu  81.0°, đứng dậy 20/20, thời gian TB 0.35 s, chậm nhất 0.40 s
+[POLLEN]   nằm ngửa     : nghiêng lúc đầu  89.8°, đứng dậy 20/20, thời gian TB 0.49 s, chậm nhất 0.52 s
+[POLLEN]   nghiêng trái : nghiêng lúc đầu  88.4°, đứng dậy 20/20, thời gian TB 0.65 s, chậm nhất 0.70 s
+[POLLEN]   nghiêng phải : nghiêng lúc đầu  88.9°, đứng dậy 20/20, thời gian TB 0.37 s, chậm nhất 0.38 s
+[POLLEN]   ngẫu nhiên   : nghiêng lúc đầu  84.6°, đứng dậy 20/20, thời gian TB 0.42 s, chậm nhất 0.70 s
+[POLLEN] tổng: 100/100 = 100%
+[POLLEN] sút chân right, 0.5 s sút rồi 2,5 s đứng: 32 vịt
+[POLLEN]   bóng bay ra (>0,2 m/s): 31/32; tốc độ đỉnh TB 1.38 m/s (min 0.00, max 1.55)
+[POLLEN]   hướng bóng so với hướng vịt: TB -1.2°, lệch tuyệt đối TB 3.2°
+[POLLEN]   bóng đi về trước TB 3.40 m sau 3 s; vịt ngã 0/32
+[POLLEN] sút chân left, 0.5 s sút rồi 2,5 s đứng: 32 vịt
+[POLLEN]   bóng bay ra (>0,2 m/s): 32/32; tốc độ đỉnh TB 1.36 m/s (min 1.25, max 1.47)
+[POLLEN]   hướng bóng so với hướng vịt: TB +12.3°, lệch tuyệt đối TB 12.3°
+[POLLEN]   bóng đi về trước TB 3.34 m sau 3 s; vịt ngã 0/32
