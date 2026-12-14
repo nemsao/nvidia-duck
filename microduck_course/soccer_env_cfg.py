@@ -44,12 +44,16 @@ def box(root, name, center, size, color, collide, yaw_deg=0.0):
 
 
 def field_layout(
-    root="/World/Field", visuals=True, half_x=FIELD_X, half_y=FIELD_Y, goal_half_w=GOAL_HALF_W, board_gap=0.15
+    root="/World/Field", visuals=True, half_x=FIELD_X, half_y=FIELD_Y, goal_half_w=GOAL_HALF_W, board_gap=0.15,
+    goal_colors=None, bar_color=None,
 ):
     """Các khối của sân. root="{ENV_REGEX_NS}/Field" cho mỗi môi trường một sân (lúc train);
     visuals=False bỏ mặt cỏ và vạch vôi, chỉ giữ phần có va chạm (nhẹ hơn khi có hàng nghìn sân).
     half_x, half_y, goal_half_w: nửa chiều dài, nửa chiều rộng sân và nửa bề rộng khung thành.
-    board_gap: thành sân cách vạch biên bấy nhiêu (m); đủ rộng thì bóng ra biên được và trọng tài cho đá lại."""
+    board_gap: thành sân cách vạch biên bấy nhiêu (m); đủ rộng thì bóng ra biên được và trọng tài cho đá lại.
+    goal_colors: màu cột hai khung thành {1: khung tấn công, -1: khung nhà} (mặc định GOAL_COLORS); bar_color: màu xà ngang
+    (mặc định cùng màu cột; sân "sát robot thật" để xà trắng cho camera tách được hai cột)."""
+    goal_colors = goal_colors or GOAL_COLORS
     FIELD_X, FIELD_Y, GOAL_HALF_W = half_x, half_y, goal_half_w  # noqa: N806
     items = []
 
@@ -86,12 +90,12 @@ def field_layout(
     # Khung thành: 2 cột dọc, xà ngang, lưới sau và hai bên.
     post = 0.025
     for s in (-1, 1):
-        color = GOAL_COLORS[s]
+        color = goal_colors[s]
         gx = s * FIELD_X
         for t in (-1, 1):
             box_(f"post_{s:+d}{t:+d}", (gx, t * GOAL_HALF_W, GOAL_H / 2), (post, post, GOAL_H), color, True)
             box_(f"net_side_{s:+d}{t:+d}", (gx + s * GOAL_DEPTH / 2, t * GOAL_HALF_W, GOAL_H / 2), (GOAL_DEPTH, 0.006, GOAL_H), WHITE, True)
-        box_(f"bar_{s:+d}", (gx, 0.0, GOAL_H), (post, 2 * GOAL_HALF_W + post, post), color, True)
+        box_(f"bar_{s:+d}", (gx, 0.0, GOAL_H), (post, 2 * GOAL_HALF_W + post, post), bar_color or color, True)
         box_(f"net_back_{s:+d}", (gx + s * GOAL_DEPTH, 0.0, GOAL_H / 2), (0.006, 2 * GOAL_HALF_W, GOAL_H), WHITE, True)
         box_(f"net_top_{s:+d}", (gx + s * GOAL_DEPTH / 2, 0.0, GOAL_H), (GOAL_DEPTH, 2 * GOAL_HALF_W, 0.004), WHITE, False)
     return items

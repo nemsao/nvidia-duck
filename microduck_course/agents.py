@@ -63,3 +63,25 @@ class SoccerDribblePPORunnerCfg(SoccerDrillPPORunnerCfg):
     resume = True
     load_run = "2026-12-11_01-14-11_shoot"
     load_checkpoint = "model_4499.pt"
+
+
+@configclass
+class SoccerRealPPORunnerCfg(SoccerScorePPORunnerCfg):
+    """Bài sát robot thật (real_env_cfg.py): lượt 120 s ở 10 Hz nên chiết khấu xa hơn (0,995: chân trời khoảng 20 s)."""
+
+    max_iterations = 3000
+    experiment_name = "microduck_soccer_real"
+    algorithm = RslRlPpoAlgorithmCfg(
+        value_loss_coef=1.0,
+        use_clipped_value_loss=True,
+        clip_param=0.2,
+        entropy_coef=0.005,
+        num_learning_epochs=5,
+        num_mini_batches=4,
+        learning_rate=1.0e-3,
+        schedule="adaptive",
+        gamma=0.995,
+        lam=0.95,
+        desired_kl=0.01,
+        max_grad_norm=1.0,
+    )

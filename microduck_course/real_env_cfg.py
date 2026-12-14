@@ -1,0 +1,342 @@
+"""Bài đá bóng 1 vịt "sát robot thật" (kế hoạch GĐ1): não chiến thuật chỉ thấy những gì MicroDuck thật có.
+
+Khác các bài drill / shoot / dribble:
+  - tầng dưới là bộ não chính thức Pollen v10 (policies/pollen_v10: velstand = v7, kick trái / phải);
+  - lệnh tới tầng dưới đi qua hành vi runtime của Pollen (pollen_runtime.py): dải lệnh velstand, lọc EMA 0,2, trễ 20-40 ms,
+    đầu nhìn theo bóng hoặc khung thành, luật sút ở điểm sút (đứng chờ 0,6 s, sút 0,5 s, nghỉ 2,5 s);
+  - mắt và trí nhớ (perception.py): camera ở đầu (62° hoặc 85°), bóng tím và cột khung thành vàng (tấn công) / xanh (nhà),
+    ước lượng bằng odometry có trôi. Não không thấy vị trí thật; critic thì thấy;
+  - lượt 120 s, bóng và vịt ngẫu nhiên khắp sân 3 x 2 m.
+Hai biến thể: Real (mô hình cảm biến, không render, để train) và RealCam (render ảnh camera ở đầu, chạy bản chép ball.rs,
+để kiểm định). RealCam: REAL_CAM_HFOV=62|85 chọn góc nhìn.
+"""
+
+import copy
+import math
+import os
+
+import torch
+
+import isaaclab.sim as sim_utils
+from isaaclab.envs import mdp
+from isaaclab.managers import ManagerTermBase
+from isaaclab.managers import ObservationGroupCfg as ObsGroup
+from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import RewardTermCfg as RewTerm
+from isaaclab.sensors import CameraCfg
+from isaaclab.utils.configclass import configclass
+
+from . import soccer_rl
+from .drill_env_cfg import MicroDuckSoccerDrillEnvCfg, TerminationsCfg, is_down
+from .perception import (
+    BALL_R,
+    GRID_H,
+    GRID_W,
+    HFOV_DEG,
+    MAX_RANGE_M,
+    MEMORY_S,
+    CameraRig,
+    Estimator,
+    SensorModel,
+    detect_ball,
+    detect_posts,
+)
+from .pollen_runtime import PollenRuntimeAction, PollenRuntimeActionCfg
+from .soccer_env_cfg import FIELD_X, GOAL_HALF_W, WHITE, field_layout
+from .soccer_score_env_cfg import GOAL_LINE, LOW_LEVEL, MicroDuckSoccerScoreEnvCfg
+
+POLLEN_V10 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "policies", "pollen_v10")
+VELSTAND_V10 = os.path.join(POLLEN_V10, "velstand.pt")
+KICKS_V10 = (os.path.join(POLLEN_V10, "ball_kick_left.pt"), os.path.join(POLLEN_V10, "ball_kick_right.pt"))
+YELLOW, BLUE = (1.0, 0.85, 0.05), (0.10, 0.35, 0.95)
+GOAL_MEMORY_S = 20.0  # tư thế sân trôi theo odometry; quá lâu không thấy cột thì coi như không biết
+CAM_PATH = "{ENV_REGEX_NS}/Robot/trunk_base/HeadCam"
+
+
+class perceive(ManagerTermBase):
+    """Khối quan sát "ball" (khối đầu tiên của nhóm policy): mỗi bước chiến thuật chạy mắt và trí nhớ cho cả bài, lưu kết quả
+    vào env.perception rồi trả phần bóng: vị trí (2) và vận tốc (2) trong khung thân, thấy ở bước này, thời gian mất dấu / 3 s.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        n = env.num_envs
+        self.camera = "head_cam" in env.scene.sensors
+        self.hfov_choices = (float(os.environ.get("REAL_CAM_HFOV", "62")),) if self.camera else HFOV_DEG
+        self.rig = CameraRig(env, n, self.device)
+        self.model = SensorModel(self.rig)
+        self.est = Estimator(n, self.device, FIELD_X)
+        self.oracle_gaze = False  # check_real.py: đầu nhìn theo bóng thật để đo sai số ở mọi khoảng cách
+        posts = [(FIELD_X, -GOAL_HALF_W), (FIELD_X, GOAL_HALF_W), (-FIELD_X, -GOAL_HALF_W), (-FIELD_X, GOAL_HALF_W)]
+        self.posts = torch.tensor([(x, y, 0.0) for x, y in posts], device=self.device)
+        self.ball_obs = torch.zeros(n, 6, device=self.device)
+        self.goal_obs = torch.zeros(n, 6, device=self.device)
+        self.odom_obs = torch.zeros(n, 3, device=self.device)
+        self.last = {}  # đo được ở bước này (để kiểm định)
+        self.rig.reset(slice(None), self.hfov_choices)
+        env.perception = self
+        if self.camera:
+            # Camera ở đầu phải theo đầu sát lúc chụp: đặt trễ một bước chiến thuật (0,1 s) thì khi đầu quay nhanh, chỗ đặt
+            # camera cũ đã nằm trong vỏ đầu. Tầng hành động gọi hàm này ở nhịp tầng dưới (trễ tối đa 20 ms).
+            def follow():
+                cam_pos, cam_quat = self.rig.pose()
+                env.scene["head_cam"].set_world_poses(cam_pos, cam_quat, convention="world")
+
+            env.action_manager.get_term("joint_pos").camera_hook = follow
+
+    def reset(self, env_ids=None):
+        ids = slice(None) if env_ids is None else env_ids
+        self.rig.reset(ids, self.hfov_choices)
+        self.est.reset(ids)
+
+    def __call__(self, env):
+        dt = env.step_dt
+        origin = env.scene.env_origins
+        robot = env.scene["robot"]
+        pos, yaw = soccer_rl._robot(env)
+        robot_w = pos + origin[:, :2]
+        self.odom_obs = self.est.step_odometry(
+            robot.data.root_lin_vel_b.torch[:, :2], robot.data.root_ang_vel_b.torch[:, 2], dt
+        )
+        cam_pos, cam_quat = self.rig.pose()
+        ball_w = env.scene["ball"].data.root_pos_w.torch
+        posts_w = self.posts.unsqueeze(0) + origin.unsqueeze(1)
+        if self.camera:
+            cam = env.scene["head_cam"]
+            img = cam.data.output["rgb"].torch[..., :3]
+            step = max(1, img.shape[2] // GRID_W)  # mediad lấy một mẫu mỗi ô; ảnh to hơn lưới thì lấy cách đều
+            img = img[:, ::step, ::step]
+            shot_pos, shot_quat = cam.data.pos_w.torch, cam.data.quat_w_world.torch  # tư thế lúc chụp ảnh này
+            u, v, _, seen = detect_ball(img)
+            ball_xy, ok = self.rig.ray_to_plane(u, v, shot_pos, shot_quat, origin[:, 2] + BALL_R, self.model.jitter)
+            ball_xy = ball_xy[:, :2]
+            seen = seen & ok & (torch.linalg.norm(ball_xy - robot_w, dim=-1) <= MAX_RANGE_M)
+            post_xy, post_seen = [], []
+            for color in ("yellow", "blue"):
+                pix, got = detect_posts(img, color)
+                for j in range(2):
+                    xy, ok = self.rig.ray_to_plane(pix[:, j, 0], pix[:, j, 1], shot_pos, shot_quat, origin[:, 2], self.model.jitter)
+                    post_xy.append(xy[:, :2])
+                    post_seen.append(got[:, j] & ok)
+            post_xy, post_seen = torch.stack(post_xy, 1), torch.stack(post_seen, 1)
+            model_xy, model_seen = self.model.ball(ball_w, robot_w, cam_pos, cam_quat, origin[:, 2] + BALL_R)
+            shot_u, shot_v, shot_depth = self.rig.project(ball_w, shot_pos, shot_quat)
+            self.last = {"model_xy": model_xy - origin[:, :2], "model_seen": model_seen, "img": img,
+                         "shot_uv": torch.stack((shot_u, shot_v, shot_depth), -1)}
+        else:
+            ball_xy, seen = self.model.ball(ball_w, robot_w, cam_pos, cam_quat, origin[:, 2] + BALL_R)
+            post_xy, post_seen = self.model.posts(posts_w, robot_w, cam_pos, cam_quat, origin[:, 2])
+            self.last = {}
+        self.last.update(ball_xy=ball_xy - origin[:, :2], seen=seen, ball_true=ball_w[:, :2] - origin[:, :2])
+        e = self.est
+        e.see_ball(soccer_rl._to_body(ball_xy - robot_w, yaw), seen, dt)
+        rel_posts = torch.stack([soccer_rl._to_body(post_xy[:, j] - robot_w, yaw) for j in range(4)], 1)
+        e.see_goal(rel_posts[:, 0:2], post_seen[:, 0:2], attack=True)
+        e.see_goal(rel_posts[:, 2:4], post_seen[:, 2:4], attack=False)
+
+        c, s = torch.cos(e.odom[:, 2]), torch.sin(e.odom[:, 2])
+        known = (e.ball_age < MEMORY_S).unsqueeze(-1)
+        ball_vel_b = torch.stack((c * e.ball_vel[:, 0] + s * e.ball_vel[:, 1], -s * e.ball_vel[:, 0] + c * e.ball_vel[:, 1]), -1)
+        self.ball_obs = torch.cat(
+            (
+                torch.where(known, e.to_body(e.ball), torch.zeros_like(e.ball)),
+                torch.where(known, ball_vel_b, torch.zeros_like(ball_vel_b)),
+                seen.float().unsqueeze(-1),
+                (e.ball_age / MEMORY_S).clamp(max=1.0).unsqueeze(-1),
+            ),
+            -1,
+        )
+        g_known = (e.goal_age < GOAL_MEMORY_S).unsqueeze(-1)
+        axis_b = torch.stack((c * e.axis[:, 0] + s * e.axis[:, 1], -s * e.axis[:, 0] + c * e.axis[:, 1]), -1)
+        goal_now = post_seen[:, 0:2].all(1) | post_seen[:, 2:4].all(1)
+        self.goal_obs = torch.cat(
+            (
+                torch.where(g_known, e.to_body(e.goal), torch.zeros_like(e.goal)),
+                torch.where(g_known, axis_b, torch.zeros_like(axis_b)),
+                goal_now.float().unsqueeze(-1),
+                (e.goal_age / GOAL_MEMORY_S).clamp(max=1.0).unsqueeze(-1),
+            ),
+            -1,
+        )
+        term = env.action_manager.get_term("joint_pos")
+        env.drill_kicks = term.kicks_started.clone()  # eval_soccer.py đếm cú sút qua tên này
+        term.kicks_started.zero_()
+        return self.ball_obs
+
+    # --- cho tầng hành động (pollen_runtime.py) ---
+
+    def kick_view(self, heading_deg: float):
+        e = self.est
+        rel = e.to_body(e.ball)
+        to_goal = e.to_body(e.goal) - rel
+        facing = (e.goal_age < GOAL_MEMORY_S) & (torch.atan2(to_goal[:, 1], to_goal[:, 0]).abs() <= math.radians(heading_deg))
+        return rel, e.ball_age < 0.35, facing
+
+    def gaze_view(self, goal_mode):
+        e = self.est
+        ball, ball_known = e.to_body(e.ball), e.ball_age < MEMORY_S
+        if self.oracle_gaze:
+            pos, yaw = soccer_rl._robot(self._env)
+            ball, ball_known = soccer_rl._to_body(soccer_rl._ball(self._env)[0] - pos, yaw), torch.ones_like(ball_known)
+        goal, goal_known = e.to_body(e.goal), e.goal_age < GOAL_MEMORY_S
+        target = torch.where(goal_mode.unsqueeze(-1), goal, ball)
+        known = torch.where(goal_mode, goal_known, ball_known)
+        height = torch.where(goal_mode, torch.full_like(e.ball_age, 0.12), torch.full_like(e.ball_age, BALL_R))
+        return target, known, height
+
+
+def ball_obs(env):
+    return env.perception.ball_obs
+
+
+def goal_obs(env):
+    """Tâm khung thành tấn công (2) và hướng trục +x của sân (2) trong khung thân, thấy cột ở bước này, thời gian / 20 s."""
+    return env.perception.goal_obs
+
+
+def odom_obs(env):
+    """Vận tốc thân đo được (vx, vy, wz), có sai tỷ lệ và nhiễu như odometry."""
+    return env.perception.odom_obs
+
+
+def head_state(env):
+    term = env.action_manager.get_term("joint_pos")
+    return term.head_cmd[:, 1:3] / torch.tensor((1.1, 1.4), device=env.device)
+
+
+def skill_state(env):
+    """Đang đứng chờ hoặc đang sút, thời gian nghỉ còn lại (0..1), đang ngã."""
+    t = env.action_manager.get_term("joint_pos")
+    busy = (t.mode == PollenRuntimeAction.PREP) | (t.mode == t.KICK)
+    rest = ((t.kick_ready_at - t.clock) / (t.cfg.kick_s + t.cfg.kick_cooldown_s)).clamp(0.0, 1.0)
+    return torch.stack((busy.float(), rest, (t.mode == t.DOWN).float()), -1)
+
+
+def true_ball(env):
+    pos, yaw = soccer_rl._robot(env)
+    ball, vel = soccer_rl._ball(env)
+    return torch.cat((soccer_rl._to_body(ball - pos, yaw), soccer_rl._to_body(vel, yaw)), -1)
+
+
+def true_goal(env):
+    pos, yaw = soccer_rl._robot(env)
+    goal = torch.tensor((FIELD_X, 0.0), device=env.device).expand_as(pos)
+    return torch.cat((soccer_rl._to_body(goal - pos, yaw), torch.stack((torch.cos(yaw), -torch.sin(yaw)), -1)), -1)
+
+
+@configclass
+class ActionsCfg:
+    joint_pos = PollenRuntimeActionCfg(
+        asset_name="robot",
+        policy_path=VELSTAND_V10,
+        low_level_decimation=LOW_LEVEL.decimation,
+        low_level_actions=copy.deepcopy(LOW_LEVEL.actions.joint_pos),
+        low_level_observations=copy.deepcopy(LOW_LEVEL.observations.policy),
+        kick_policy_paths=KICKS_V10,
+        debug_vis=False,
+    )
+
+
+@configclass
+class ObservationsCfg:
+    @configclass
+    class PolicyCfg(ObsGroup):
+        ball = ObsTerm(func=perceive)  # phải đứng đầu: chạy mắt và trí nhớ cho các khối sau
+        goal = ObsTerm(func=goal_obs)
+        odom = ObsTerm(func=odom_obs)
+        head = ObsTerm(func=head_state)
+        skill = ObsTerm(func=skill_state)
+        last_action = ObsTerm(func=mdp.last_action)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
+    class CriticCfg(ObsGroup):
+        ball = ObsTerm(func=ball_obs)
+        goal = ObsTerm(func=goal_obs)
+        odom = ObsTerm(func=odom_obs)
+        head = ObsTerm(func=head_state)
+        skill = ObsTerm(func=skill_state)
+        last_action = ObsTerm(func=mdp.last_action)
+        ball_true = ObsTerm(func=true_ball)
+        goal_true = ObsTerm(func=true_goal)
+        robot = ObsTerm(func=soccer_rl.robot_on_field)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    policy: PolicyCfg = PolicyCfg()
+    critic: CriticCfg = CriticCfg()
+
+
+@configclass
+class RewardsCfg:
+    scored = RewTerm(func=soccer_rl.ball_crossed, weight=100.0, params={"goal_line_x": GOAL_LINE, "half_width": GOAL_HALF_W})
+    own_goal = RewTerm(func=soccer_rl.ball_crossed, weight=-100.0, params={"goal_line_x": -GOAL_LINE, "half_width": GOAL_HALF_W})
+    ball_to_goal = RewTerm(func=soccer_rl.ball_velocity_to_goal, weight=2.0, params={"goal_x": FIELD_X})
+    near_ball = RewTerm(func=soccer_rl.near_ball, weight=0.1, params={"std": 0.5})
+    down = RewTerm(func=is_down, weight=-1.0)
+    action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.005)
+    alive = RewTerm(func=mdp.is_alive, weight=-0.05)
+
+
+@configclass
+class MicroDuckSoccerRealEnvCfg(MicroDuckSoccerDrillEnvCfg):
+    actions: ActionsCfg = ActionsCfg()
+    observations: ObservationsCfg = ObservationsCfg()
+    rewards: RewardsCfg = RewardsCfg()
+    terminations: TerminationsCfg = TerminationsCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.episode_length_s = 120.0
+        self.scene.duck_cam = None
+        for name, cfg in field_layout(
+            root="{ENV_REGEX_NS}/Field", visuals=False, goal_colors={1: YELLOW, -1: BLUE}, bar_color=WHITE
+        ):
+            setattr(self.scene, name, cfg)
+
+    def play_mode(self):
+        MicroDuckSoccerScoreEnvCfg.play_mode(self)
+        for name, cfg in field_layout(
+            root="{ENV_REGEX_NS}/Field", visuals=True, goal_colors={1: YELLOW, -1: BLUE}, bar_color=WHITE
+        ):
+            setattr(self.scene, name, cfg)
+
+
+@configclass
+class MicroDuckSoccerRealCamEnvCfg(MicroDuckSoccerRealEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        hfov = math.radians(float(os.environ.get("REAL_CAM_HFOV", "62")))
+        focal = 2.0
+        self.scene.head_cam = CameraCfg(
+            prim_path=CAM_PATH,
+            update_period=self.decimation * self.sim.dt,
+            offset=CameraCfg.OffsetCfg(pos=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0, 1.0), convention="world"),
+            # Cắt gần 5 cm cho chắc không vẽ mép mỏ hay vỏ đầu (bóng ở điểm sút vẫn cách camera hơn 15 cm).
+            spawn=sim_utils.PinholeCameraCfg(
+                focal_length=focal, horizontal_aperture=2 * focal * math.tan(hfov / 2), clipping_range=(0.05, 10.0)
+            ),
+            data_types=["rgb"],
+            width=GRID_W,
+            height=GRID_H,
+        )
+        for name, cfg in field_layout(
+            root="{ENV_REGEX_NS}/Field", visuals=True, goal_colors={1: YELLOW, -1: BLUE}, bar_color=WHITE
+        ):
+            setattr(self.scene, name, cfg)
+
+    def play_mode(self):
+        super().play_mode()
+        self.scene.head_cam.width, self.scene.head_cam.height = 4 * GRID_W, 4 * GRID_H  # 1280 x 720 như camera thật
+        from isaaclab.visualizers.visualizer_cfg import VisualizerCfg
+        from isaaclab_visualizers.viser.viser_visualizer_cfg import ViserBackendCfg
+
+        self.sim.visualizer_cfgs = [
+            VisualizerCfg(backend=ViserBackendCfg(port=8080)),
+            VisualizerCfg(backend=ViserBackendCfg(port=8081), streaming_view=True, streaming_sensor_prim_path=CAM_PATH, streaming_envs=[0]),
+        ]

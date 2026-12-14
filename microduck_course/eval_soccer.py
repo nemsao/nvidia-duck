@@ -83,7 +83,7 @@ with launch_simulation(env_cfg, args):
         sx, _, sw = skills.cfg.command_scale
         rel = o[:, ball_sl][:, :2]
         known = rel.norm(dim=-1) > 1e-3  # chưa thấy bóng lần nào: vị trí nhớ trùng vị trí vịt
-        to_goal = o[:, goal_sl] - rel
+        to_goal = o[:, goal_sl][:, :2] - rel
         to_goal = to_goal / to_goal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         behind = rel - 0.15 * to_goal
         on_line = behind.norm(dim=-1) < 0.08

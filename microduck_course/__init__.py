@@ -71,3 +71,23 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{__name__}.agents:SoccerDribblePPORunnerCfg",
     },
 )
+
+gym.register(
+    id="IsaacContrib-Soccer-Real-MicroDuck",
+    entry_point=f"{__name__}.soccer_rl:HierarchicalRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.real_env_cfg:MicroDuckSoccerRealEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents:SoccerRealPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="IsaacContrib-Soccer-RealCam-MicroDuck",
+    entry_point=f"{__name__}.soccer_rl:HierarchicalRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.real_env_cfg:MicroDuckSoccerRealCamEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents:SoccerRealPPORunnerCfg",
+    },
+)
