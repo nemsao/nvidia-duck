@@ -57,9 +57,10 @@ def _wrap(a: float) -> float:
 class Shared:
     """Chỗ dùng chung giữa luồng dò cột và vòng lặp chính."""
 
-    def __init__(self, intrinsics: Intrinsics):
+    def __init__(self, intrinsics: Intrinsics, hfov: float | None = None):
         self.lock = threading.Lock()
         self.intrinsics = intrinsics
+        self.hfov = hfov  # nội tại danh nghĩa (không có của mediad): dựng lại theo cỡ khung thật khi khung đầu tới
         self.frame_size = (1920, 1080)  # khung đã giao (width, height)
         self.post_seq = 0
         self.posts = None  # (yellow_world (2,2), yellow_seen (2,), blue_world (2,2), blue_seen (2,))
@@ -95,15 +96,17 @@ class PostWorker(threading.Thread):
             w, h = int(header["width"]), int(header["height"])
             turn = turn_from_rotate(header.get("rotate", 0))
             with self.shared.lock:
+                if self.shared.hfov is not None and self.shared.frame_size != (w, h):
+                    self.shared.intrinsics = Intrinsics.from_hfov(w, h, self.shared.hfov, turn=turn)  # duck-sim: 640 × 360
                 self.shared.frame_size = (w, h)
                 if self.shared.intrinsics.turn != turn:
                     k = self.shared.intrinsics
                     self.shared.intrinsics = Intrinsics(k.fx, k.fy, k.cx, k.cy, k.dist, turn)
                 intr = self.shared.intrinsics
             t0 = time.perf_counter()
-            step = self.step or max(1, w // 320)  # lưới 320 × 180 như mô phỏng: 1920 → 6, 640 (duck-sim) → 2
-            feet_y, seen_y = detect_posts_uyvy(buf, w, h, "yellow", step)
-            feet_b, seen_b = detect_posts_uyvy(buf, w, h, "blue", step)
+            step = self.step or max(1, max(w, h) // 320)  # lưới 320 ô theo cạnh dài như mô phỏng: 1920 → 6, 640 → 2
+            feet_y, seen_y = detect_posts_uyvy(buf, w, h, "yellow", step, turn=turn)
+            feet_b, seen_b = detect_posts_uyvy(buf, w, h, "blue", step, turn=turn)
             post_ms = (time.perf_counter() - t0) * 1e3
             cam_pos, cam_quat, imu_quat, odom_pos, _, _ = _pose_of(state)
             plane = floor_z(odom_pos[2], TRUNK_HEIGHT)
@@ -165,7 +168,7 @@ def main(argv=None) -> int:
         why = f"danh nghĩa từ --hfov {args.hfov}°"
     print(f"[intent] nội tại: {why} — {intr}", flush=True)
 
-    shared = Shared(intr)
+    shared = Shared(intr, None if published else args.hfov)
     shared.log.append((time.time(), "intrinsics", {"nguồn": why, "fx": intr.fx, "fy": intr.fy, "cx": intr.cx, "cy": intr.cy}))
     if media is not None:
         PostWorker(media, robot, shared, args.post_hz).start()
@@ -276,6 +279,7 @@ def main(argv=None) -> int:
                     got_intr = Intrinsics.fit_from_ball(ball_samples, turn, w, h)
                     with shared.lock:
                         shared.intrinsics = got_intr
+                        shared.hfov = None  # bản đã khớp không bị dựng lại theo --hfov
                     fitted = True
                     print(f"[intent] nội tại tinh chỉnh từ {len(ball_samples)} lần thấy bóng — {got_intr}", flush=True)
                     shared.log.append((time.time(), "intrinsics", {"nguồn": "fit_from_ball", "mẫu": len(ball_samples),

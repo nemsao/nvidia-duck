@@ -192,6 +192,22 @@ def check_geometry() -> list[bool]:
     feet_b, seen_b = detect_posts_uyvy(buf, width, height, "blue", step)
     ok = np.allclose(feet_b[0], (930.0, 402.0)) and bool(seen_b[0]) and not bool(seen_b[1])
     results.append(check("detect_posts_uyvy: cột xanh dò đúng", ok, f"feet = {feet_b.tolist()}, seen = {seen_b.tolist()}"))
+
+    # 10. Khung đã giao xoay một phần tư vòng (bo Zero 3W: rotate 90 → turn "right"): cột đứng dọc trong ảnh thẳng
+    # đứng, nằm ngang trong khung đã giao; chân cột phải về đúng điểm ảnh của khung đã giao (ngược Geometry::upright_px).
+    up = np.full((640, 360, 3), (90, 128, 128), dtype=np.uint8)  # ảnh thẳng đứng (Y, U, V), rộng 360, cao 640
+    up[200:400, 90:110] = (200, 60, 200)
+    up[200:400, 240:260] = (200, 60, 200)
+    dl = np.rot90(up, 1)  # khung đã giao 640 × 360; np.rot90(dl, -1) là ảnh thẳng đứng
+    hh, ww = dl.shape[:2]
+    pairs = dl.reshape(hh, ww // 2, 2, 3)
+    buf_r = np.stack((pairs[:, :, 0, 1], pairs[:, :, 0, 0], pairs[:, :, 0, 2], pairs[:, :, 1, 0]), -1).reshape(-1).copy()
+    feet_r, seen_r = detect_posts_uyvy(buf_r, ww, hh, "yellow", 2, turn="right")
+    want = sorted([(400.0, 360.0 - 100.0), (400.0, 360.0 - 250.0)], key=lambda p: p[1])
+    got = sorted(map(tuple, feet_r.tolist()), key=lambda p: p[1])
+    ok = bool(seen_r.all()) and all(abs(g[0] - w[0]) <= 2 and abs(g[1] - w[1]) <= 2 for g, w in zip(got, want))
+    results.append(check("detect_posts_uyvy: khung xoay một phần tư vòng (turn right), chân cột về điểm ảnh khung đã giao",
+                         ok, f"feet = {feet_r.tolist()}, seen = {seen_r.tolist()}, muốn {want}"))
     return results
 
 

@@ -129,19 +129,26 @@ for k in range(args.episodes):
            "--seconds", str(args.seconds + 5), "--log", log] + args.client_args.split()
     client = subprocess.Popen(cmd, cwd=args.client_dir, stdout=subprocess.DEVNULL, stderr=open(log + ".err", "w"))
     t0, outcome = time.monotonic(), "time_out"
-    seen_events = len(ref.ask(op="status").get("events", []))
+    start = ref.ask(op="status")["counts"]  # bộ đếm cộng dồn của trọng tài (danh sách sự kiện chỉ giữ vài cái cuối)
+    outs = 0
+    trace = open(log.replace(".jsonl", ".trace.jsonl"), "w")  # vị trí thật (trọng tài) 5 lần mỗi giây, để so với log client
+    polls = 0
     while time.monotonic() - t0 < args.seconds:
         time.sleep(0.1)
         if client.poll() is not None:
             outcome = "client_exit"
             break
-        events = ref.ask(op="status").get("events", [])
-        new = [e if isinstance(e, str) else e.get("type", "") for e in events[seen_events:]]
-        seen_events = len(events)
-        if "scored" in new or "own_goal" in new:
-            outcome = "scored" if "scored" in new else "own_goal"
+        status = ref.ask(op="status")
+        counts = status["counts"]
+        polls += 1
+        if polls % 2 == 0:
+            trace.write(json.dumps({"t": time.time(), "duck": status["duck"], "ball": status["ball"][:2], "tilt": status["tilt"]}) + "\n")
+        outs = counts.get("out", 0) - start.get("out", 0)
+        if counts.get("scored", 0) > start.get("scored", 0) or counts.get("own_goal", 0) > start.get("own_goal", 0):
+            outcome = "scored" if counts.get("scored", 0) > start.get("scored", 0) else "own_goal"
             break
     elapsed = time.monotonic() - t0
+    trace.close()
     if client.poll() is None:
         client.send_signal(signal.SIGINT)  # client tự gửi lệnh đứng yên, đầu về giữa rồi thoát
         try:
@@ -149,7 +156,7 @@ for k in range(args.episodes):
         except subprocess.TimeoutExpired:
             client.kill()
     seen_frac, first_seen = seen_stats(log)
-    rows.append({"episode": k, "outcome": outcome, "time_s": round(elapsed, 2), "kicks": watch.kicks, "falls": watch.falls,
+    rows.append({"episode": k, "outcome": outcome, "time_s": round(elapsed, 2), "kicks": watch.kicks, "falls": watch.falls, "outs": outs,
                  "seen_frac": round(seen_frac, 3), "first_seen_s": first_seen, "duck": duck, "ball": ball})
     print(f"[TWIN] lượt {k + 1}/{args.episodes}: {outcome} sau {elapsed:.1f} s, sút {watch.kicks}, ngã {watch.falls}, "
           f"thấy bóng {seen_frac:.0%}", flush=True)
@@ -166,6 +173,7 @@ summary = {
     "time_to_goal_median_s": statistics.median(r["time_s"] for r in goals) if goals else None,
     "falls_per_episode": sum(r["falls"] for r in rows) / n,
     "kicks_per_episode": sum(r["kicks"] for r in rows) / n,
+    "outs_per_episode": sum(r["outs"] for r in rows) / n,
     "seen_frac": sum(r["seen_frac"] for r in rows) / n,
     "found_within_30s": sum(r["first_seen_s"] is not None and r["first_seen_s"] <= 30 for r in rows) / n,
     "rows": rows,

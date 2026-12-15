@@ -231,15 +231,23 @@ def _uyvy_grid(buf, width: int, height: int, step: int):
     return y, u, v
 
 
-def detect_posts_uyvy(buf, width: int, height: int, color: str, step: int = 6, k: int = 2, min_cells: int = 3):
+ROT90 = {"none": 0, "right": -1, "half": 2, "left": 1}  # np.rot90: lưới khung đã giao → lưới thẳng đứng (Geometry::upright_px)
+
+
+def detect_posts_uyvy(buf, width: int, height: int, color: str, step: int = 6, k: int = 2, min_cells: int = 3,
+                      turn: str = "none"):
     """Bản numpy của perception.detect_posts, làm thẳng trên bộ đệm UYVY.
 
-    Ngưỡng y hệt: vàng Y >= 60, U <= 100, V >= 140; xanh Y >= 20, U >= 150, V <= 115. Gộp các cột
-    ảnh liền nhau thành nhóm, lấy k nhóm lớn nhất, chân cột là mép dưới của ô thấp nhất, chân
-    chạm đáy lưới thì bỏ. Trả (feet, seen): feet (2, 2) là chân cột trong toạ độ điểm ảnh của
-    khung ĐÃ GIAO (tâm ô cho u, mép dưới ô thấp nhất cho v, nhân step), seen (2,) bool.
+    Ngưỡng y hệt: vàng Y >= 60, U <= 100, V >= 140; xanh Y >= 20, U >= 150, V <= 115. Lưới lấy mẫu được
+    xoay về ảnh thẳng đứng theo `turn` (như mediad Geometry::upright_px), để cột khung thành đứng dọc như
+    ảnh của mô phỏng; gộp các cột ảnh liền nhau thành nhóm, lấy k nhóm lớn nhất, chân cột là mép dưới của
+    ô thấp nhất, chân chạm đáy ảnh thẳng đứng thì bỏ. Trả (feet, seen): feet (2, 2) là chân cột trong
+    toạ độ điểm ảnh của khung ĐÃ GIAO (thứ Intrinsics.ray nhận), seen (2,) bool.
     """
     y, u, v = _uyvy_grid(buf, width, height, step)
+    dh, dw = y.shape  # lưới của khung đã giao
+    if ROT90.get(turn, 0):
+        y, u, v = (np.rot90(a, ROT90[turn]) for a in (y, u, v))
     if color == "yellow":
         mask = (y >= 60) & (u <= 100) & (v >= 140)
     else:
@@ -264,5 +272,14 @@ def detect_posts_uyvy(buf, width: int, height: int, color: str, step: int = 6, k
     pu = u_sum[order] / np.maximum(got, 1.0)
     pv = base[order] + 1.0  # mép dưới của ô thấp nhất
     seen = (got >= min_cells) & (pv < gh)
-    feet = np.stack((pu, pv), -1) * float(step)
+    # Toạ độ lưới thẳng đứng → lưới khung đã giao (ngược của np.rot90 ở trên), rồi nhân step ra điểm ảnh.
+    if turn == "right":
+        du, dv = pv, dh - pu
+    elif turn == "half":
+        du, dv = dw - pu, dh - pv
+    elif turn == "left":
+        du, dv = dw - pv, pu
+    else:
+        du, dv = pu, pv
+    feet = np.stack((du, dv), -1) * float(step)
     return feet, seen
