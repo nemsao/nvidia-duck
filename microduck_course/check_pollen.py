@@ -35,6 +35,8 @@ parser.add_argument("--seconds", type=float, default=20.0)
 parser.add_argument("--foot", choices=["left", "right"], default="right")
 parser.add_argument("--kick_s", type=float, default=0.5)
 parser.add_argument("--allcoll", action="store_true", help="walk: dùng thân va chạm toàn phần")
+parser.add_argument("--robotd", type=float, default=None, metavar="SCALE",
+                    help="speed: góc đặt khớp như robotd trên robot thật (tác động × SCALE, lọc đầu 0,5 / chân 0,7)")
 add_launcher_args(parser)
 parser.set_defaults(device=None, visualizer=["none"])
 args, hydra_args = setup_preset_cli(parser, None)
@@ -159,7 +161,7 @@ with launch_simulation(env_cfg, args):
 
     elif args.test == "speed":
         cmds = [(0.1, 0, 0), (0.2, 0, 0), (0.3, 0, 0), (0.4, 0, 0), (0, 0.1, 0), (0, 0.2, 0), (0, 0.3, 0),
-                (0, 0, 0.5), (0, 0, 0.8), (0, 0, 1.0), (0, 0, -1.0), (0.2, 0, 0.5)]
+                (0, 0, 0.5), (0, 0, 0.8), (0, 0, 1.0), (0, 0, -1.0), (0.2, 0, 0.5), (0, 0, 1.2), (0, 0, 1.5), (0.1, 0, 1.0)]
         policy = load(args.policy)
         group = torch.arange(n, device=dev) % len(cmds)
         cmd = torch.tensor(cmds, device=dev, dtype=torch.float32)[group]
@@ -167,12 +169,25 @@ with launch_simulation(env_cfg, args):
         total = torch.zeros(n, 3, device=dev)
         count = 0
         worst_tilt = torch.zeros(n, device=dev)
+        # --robotd: góc đặt = gốc + SCALE × tác động, lọc thông thấp ở 50 Hz (control.rs); quan sát vẫn nhận tác động thô.
+        names = env.unwrapped.action_manager.get_term("joint_pos")._joint_names
+        head = torch.tensor([("neck" in j) or ("head" in j) for j in names], device=dev)
+        alpha = torch.where(head, 0.5, 0.7)
+        raw = filt = None
         for k in range(int(args.seconds / dt)):
             o = obs["policy"].clone()
             o[:, CMD] = 0.0
             o[:, CMD.start : CMD.start + 3] = cmd
+            if args.robotd is not None and raw is not None:
+                o[:, 34:48] = raw  # hành động trước trong quan sát: bản thô
             with torch.no_grad():
-                obs, *_ = env.step(policy(o))
+                act = policy(o)
+                if args.robotd is not None:
+                    raw = act.clone()
+                    act = args.robotd * act
+                    filt = act if filt is None else alpha * act + (1 - alpha) * filt
+                    act = filt
+                obs, *_ = env.step(act)
             worst_tilt = torch.maximum(worst_tilt, tilt_deg(robot))
             if (k + 1) * dt >= settle:
                 total += torch.cat((robot.data.root_lin_vel_b.torch[:, :2], robot.data.root_ang_vel_b.torch[:, 2:3]), -1)

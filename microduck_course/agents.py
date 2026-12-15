@@ -85,3 +85,14 @@ class SoccerRealPPORunnerCfg(SoccerScorePPORunnerCfg):
         desired_kl=0.01,
         max_grad_norm=1.0,
     )
+
+
+@configclass
+class SoccerRealRobotdPPORunnerCfg(SoccerRealPPORunnerCfg):
+    """Tinh chỉnh não bài Real (model_2999) với góc đặt khớp như robotd trên robot thật (real_env_cfg: RealRobotd)."""
+
+    max_iterations = 1000
+    run_name = "robotd"
+    resume = True
+    load_run = "2026-12-14_14-24-26"
+    load_checkpoint = "model_2999.pt"

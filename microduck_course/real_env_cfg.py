@@ -328,6 +328,16 @@ class MicroDuckSoccerRealEnvCfg(MicroDuckSoccerDrillEnvCfg):
 
 
 @configclass
+class MicroDuckSoccerRealRobotdEnvCfg(MicroDuckSoccerRealEnvCfg):
+    """Như bài Real, thêm góc đặt khớp như robotd trên robot thật: tác động × 0,9 khi đi (1,0 khi đứng), lọc đầu 0,5 /
+    chân 0,7 (pollen_runtime._shape_targets)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.joint_pos.robotd_targets = True
+
+
+@configclass
 class MicroDuckSoccerRealCamEnvCfg(MicroDuckSoccerRealEnvCfg):
     def __post_init__(self):
         super().__post_init__()

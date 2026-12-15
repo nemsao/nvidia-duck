@@ -126,14 +126,17 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
             self.camera_hook()
 
     def _shape_targets(self):
-        """Góc đặt khớp như robotd trên robot thật (control.rs), khi bật robotd_targets: góc gốc + walk_action_scale × tác
-        động, rồi lọc thông thấp y = a·x + (1 − a)·y_trước ở 50 Hz (a = 0,5 cho đầu, 0,7 cho chân; nhịp đầu không lọc).
-        Pollen train velstand với hệ số 1,0 và không lọc. Quan sát vẫn nhận tác động thô, như robotd."""
+        """Góc đặt khớp như robotd trên robot thật (control.rs), khi bật robotd_targets: góc gốc + hệ số × tác động (1,0
+        khi lệnh vận tốc <= 0,05 — "standing tuning", cả lúc sút — còn lại walk_action_scale), rồi lọc thông thấp
+        y = a·x + (1 − a)·y_trước ở 50 Hz (a = 0,5 cho đầu, 0,7 cho chân; nhịp đầu không lọc). Pollen train velstand với hệ
+        số 1,0 và không lọc. Quan sát vẫn nhận tác động thô, như robotd."""
         if not self.cfg.robotd_targets:
             return
         jt = self._joint_term
         t = jt._processed_actions
-        t[:] = jt._offset + self.cfg.walk_action_scale * (t - jt._offset)
+        stand = self._command.norm(dim=-1, keepdim=True) <= 0.05
+        scale = torch.where(stand, 1.0, self.cfg.walk_action_scale)
+        t[:] = jt._offset + scale * (t - jt._offset)
         prev = torch.where(self._fresh[:, None], t, self._prev_targets)
         t[:] = self._lowpass * t + (1.0 - self._lowpass) * prev
         self._prev_targets[:] = t
