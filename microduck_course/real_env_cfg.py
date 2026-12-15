@@ -66,6 +66,7 @@ class perceive(ManagerTermBase):
         self.camera = "head_cam" in env.scene.sensors
         self.hfov_choices = (float(os.environ.get("REAL_CAM_HFOV", "62")),) if self.camera else HFOV_DEG
         self.rig = CameraRig(env, n, self.device)
+        self.rig.pitch_offset_range = tuple(cfg.params.get("pitch_offset_range", (0.0, 0.0)))  # bài RealV2: (-3, 1)
         self.model = SensorModel(self.rig)
         self.est = Estimator(n, self.device, FIELD_X)
         self.oracle_gaze = False  # check_real.py: đầu nhìn theo bóng thật để đo sai số ở mọi khoảng cách
@@ -91,7 +92,7 @@ class perceive(ManagerTermBase):
         self.rig.reset(ids, self.hfov_choices)
         self.est.reset(ids)
 
-    def __call__(self, env):
+    def __call__(self, env, pitch_offset_range=(0.0, 0.0)):  # tham số đã đọc lúc dựng (CameraRig.reset dùng)
         dt = env.step_dt
         origin = env.scene.env_origins
         robot = env.scene["robot"]
@@ -335,6 +336,17 @@ class MicroDuckSoccerRealRobotdEnvCfg(MicroDuckSoccerRealEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.actions.joint_pos.robotd_targets = True
+
+
+@configclass
+class MicroDuckSoccerRealV2EnvCfg(MicroDuckSoccerRealRobotdEnvCfg):
+    """Bản 2 (kế hoạch GĐ4): như RealRobotd, thêm lệch chúc camera mỗi lượt trong -3..+1° (đầu chúc do độ rơ khớp mà
+    robotd không thấy; duck-sim đo khoảng -2°, model_2999 mất 13 điểm ở -2°) và phạt phản lưới -150 (ngưỡng G4: <= 2%)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.ball.params = {"pitch_offset_range": (-3.0, 1.0)}
+        self.rewards.own_goal.weight = -150.0
 
 
 @configclass

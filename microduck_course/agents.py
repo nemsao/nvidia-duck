@@ -96,3 +96,11 @@ class SoccerRealRobotdPPORunnerCfg(SoccerRealPPORunnerCfg):
     resume = True
     load_run = "2026-12-14_14-24-26"
     load_checkpoint = "model_2999.pt"
+
+
+@configclass
+class SoccerRealV2PPORunnerCfg(SoccerRealPPORunnerCfg):
+    """Bản 2 của não bài Real, train từ đầu (real_env_cfg: RealV2 — góc khớp như robotd, đầu chúc, phạt phản lưới nặng hơn)."""
+
+    max_iterations = 4000
+    run_name = "v2"

@@ -92,6 +92,35 @@ def place(rng):
             return duck, ball
 
 
+def rpc(method, params):
+    """Một lời gọi JSON-RPC tới robotd trên kết nối riêng; trả câu trả lời."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(5)
+    s.connect(args.robot_sock)
+    try:
+        f = s.makefile("rw")
+        f.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n")
+        f.flush()
+        return json.loads(f.readline())
+    finally:
+        s.close()
+
+
+def start_upright(duck, ball):
+    """Vịt ở tư thế gốc, đứng thẳng (như reset của Isaac Lab) cùng bóng; robotd đã "đỗ" sau ba lần đứng dậy hỏng thì tắt
+    rồi bật lại. Trả True khi vịt đứng vững (nghiêng < 25°, thân cao > 9 cm) sau settle_s."""
+    for _ in range(3):
+        ref.ask(op="reset", duck=duck, ball=ball, stand=True)
+        rpc("robot.enable", {"on": True})
+        time.sleep(args.settle_s)
+        st = ref.ask(op="status")
+        if st["tilt"] < 25.0 and st["duck"][2] > 0.09:
+            return True
+        rpc("robot.enable", {"on": False})
+        time.sleep(1.0)
+    return False
+
+
 def seen_stats(log_path):
     """Tỷ lệ bước 10 Hz thấy bóng và thời điểm thấy lần đầu (s), từ log JSON-lines của client."""
     seen, first, t0 = [], None, None
@@ -120,8 +149,10 @@ watch.start()
 rows = []
 for k in range(args.episodes):
     duck, ball = place(rng)
-    ref.ask(op="reset", duck=duck, ball=ball)
-    time.sleep(args.settle_s)
+    if not start_upright(duck, ball):
+        rows.append({"episode": k, "outcome": "not_upright", "duck": duck, "ball": ball})
+        print(f"[TWIN] lượt {k + 1}/{args.episodes}: vịt không đứng dậy được, bỏ lượt", flush=True)
+        continue
     watch.reset()
     log = os.path.join(args.logs, f"ep{k:03d}.jsonl")
     cmd = [args.python, "-m", "intent.client", "--npz", args.npz, "--field-x", str(FIELD_X), "--robot-sock", args.robot_sock,
@@ -161,21 +192,23 @@ for k in range(args.episodes):
     print(f"[TWIN] lượt {k + 1}/{args.episodes}: {outcome} sau {elapsed:.1f} s, sút {watch.kicks}, ngã {watch.falls}, "
           f"thấy bóng {seen_frac:.0%}", flush=True)
 
-n = len(rows)
-goals = [r for r in rows if r["outcome"] == "scored"]
+played = [r for r in rows if r["outcome"] != "not_upright"]  # lượt vịt không đứng dậy được thì không tính
+n = max(len(played), 1)
+goals = [r for r in played if r["outcome"] == "scored"]
 p = len(goals) / n
 summary = {
-    "episodes": n,
+    "episodes": len(played),
+    "not_upright": len(rows) - len(played),
     "goal_rate": p,
     "goal_se": math.sqrt(p * (1 - p) / n),
-    "own_goal_rate": sum(r["outcome"] == "own_goal" for r in rows) / n,
-    "client_exit": sum(r["outcome"] == "client_exit" for r in rows),
+    "own_goal_rate": sum(r["outcome"] == "own_goal" for r in played) / n,
+    "client_exit": sum(r["outcome"] == "client_exit" for r in played),
     "time_to_goal_median_s": statistics.median(r["time_s"] for r in goals) if goals else None,
-    "falls_per_episode": sum(r["falls"] for r in rows) / n,
-    "kicks_per_episode": sum(r["kicks"] for r in rows) / n,
-    "outs_per_episode": sum(r["outs"] for r in rows) / n,
-    "seen_frac": sum(r["seen_frac"] for r in rows) / n,
-    "found_within_30s": sum(r["first_seen_s"] is not None and r["first_seen_s"] <= 30 for r in rows) / n,
+    "falls_per_episode": sum(r["falls"] for r in played) / n,
+    "kicks_per_episode": sum(r["kicks"] for r in played) / n,
+    "outs_per_episode": sum(r["outs"] for r in played) / n,
+    "seen_frac": sum(r["seen_frac"] for r in played) / n,
+    "found_within_30s": sum(r["first_seen_s"] is not None and r["first_seen_s"] <= 30 for r in played) / n,
     "rows": rows,
 }
 with open(args.out, "w") as f:

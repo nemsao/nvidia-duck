@@ -389,7 +389,9 @@ class Referee:
         }
 
     def reset(self, request: dict) -> dict:
-        """Teleport the duck and the ball, keeping the duck's joint angles."""
+        """Teleport the duck and the ball. With `"stand": true` the duck is first put in body_server's home pose,
+        upright (what an Isaac Lab reset starts from, and the way out of a fall robotd gave up on); otherwise its
+        joint angles are kept."""
         duck = request.get("duck") or [0.0, 0.0, 0.0]
         ball = request.get("ball") or [0.0, 0.0]
         x, y, yaw = float(duck[0]), float(duck[1]), float(duck[2])
@@ -397,6 +399,8 @@ class Referee:
         body = self.body
         with self.world.lock:
             data, model = self.world.data, self.model
+            if request.get("stand"):
+                body.place(None, 0.125, 0.0)  # home pose, trunk 0.125 m, upright (body_server --keyframe help)
             # The duck's free joint: keep every joint angle, zero every velocity.
             data.qpos[body.trunk + 0] = x
             data.qpos[body.trunk + 1] = y

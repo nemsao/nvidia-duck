@@ -48,12 +48,18 @@ class CameraRig:
         self.hfov = torch.full((num_envs,), math.radians(HFOV_DEG[0]), device=device)
         self.bias = torch.zeros(num_envs, 2, device=device)  # sai số cố định (lệch phương vị, lệch chúc) rad
         self.bias_deg = 1.0  # độ rơ khớp đầu: mỗi lượt lệch đều trong ±1°
+        # Lệch chúc mỗi lượt lấy đều trong khoảng này (độ, âm = tia tính ra hướng lên, đoán bóng xa hơn): đầu bị trọng lực
+        # kéo chúc thêm mà robotd không thấy vì tính tư thế từ góc servo; duck-sim đo được khoảng -2°. Bài RealV2 train với
+        # (-3, 1); eval_soccer.py --cam_pitch_offset DEG đặt (DEG, DEG).
+        self.pitch_offset_range = (0.0, 0.0)
 
     def reset(self, ids, hfov_choices=HFOV_DEG):
         k = len(ids) if not isinstance(ids, slice) else self.n
         pick = torch.randint(len(hfov_choices), (k,), device=self.device)
         self.hfov[ids] = torch.tensor([math.radians(h) for h in hfov_choices], device=self.device)[pick]
         self.bias[ids] = (torch.rand(k, 2, device=self.device) * 2 - 1) * math.radians(self.bias_deg)
+        lo, hi = (math.radians(d) for d in self.pitch_offset_range)
+        self.bias[ids, 1] += lo + (hi - lo) * torch.rand(k, device=self.device)
 
     def pose(self):
         pos = self.robot.data.body_pos_w.torch[:, self.head]
