@@ -28,6 +28,8 @@ THINK_EVERY = 5  # 10 Hz
 TRUNK_HEIGHT = 0.12
 BALL_R = 0.035
 FIT_SAMPLES = 20
+KEEPALIVE_S = 0.1  # nhắc lại lệnh ít nhất 10 lần mỗi giây
+HEAD_STEP = 0.005  # rad: lệnh đầu đổi ít hơn thế thì chưa gửi (đầu quay tối đa 0,04 rad mỗi nhịp)
 
 
 def _pose_of(state: dict):
@@ -183,6 +185,8 @@ def main(argv=None) -> int:
     prev_odom = None
     prev_t = None
     count = 0
+    sent_twist = sent_head = None  # lệnh vừa gửi, thời điểm gửi: chỉ gửi lại khi đổi hoặc sau KEEPALIVE_S
+    sent_twist_t = sent_head_t = 0.0
     last_seq = -1
     fitted = bool(published)  # nội tại của mediad (có méo ống kính) tốt hơn bản tự khớp không méo
     stop = False
@@ -317,8 +321,13 @@ def main(argv=None) -> int:
             else:
                 intent = brain.tick(_tilt_deg(state), DT_TICK)
 
-            robot.move(*intent.twist)
-            robot.head(*intent.head, alpha=1.0)
+            # Gửi khi lệnh đổi, và nhắc lại mỗi KEEPALIVE_S (robotd bỏ lệnh sau 500 ms): đỡ 50 lần ghi socket mỗi giây trên A55.
+            if intent.twist != sent_twist or now - sent_twist_t >= KEEPALIVE_S:
+                robot.move(*intent.twist)
+                sent_twist, sent_twist_t = intent.twist, now
+            if sent_head is None or max(abs(a - b) for a, b in zip(intent.head, sent_head)) > HEAD_STEP or now - sent_head_t >= KEEPALIVE_S:
+                robot.head(*intent.head, alpha=1.0)
+                sent_head, sent_head_t = intent.head, now
             if intent.kick is not None:
                 robot.do(intent.kick)
             count += 1
