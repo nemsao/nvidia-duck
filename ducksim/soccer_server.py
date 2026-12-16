@@ -426,6 +426,9 @@ class Referee:
             return self.status()
         if op == "reset":
             return self.reset(request)
+        if op == "qpos":  # the whole state, for record_episode.py to render offline
+            with self.world.lock:
+                return {"t": float(self.world.data.time), "qpos": [float(v) for v in self.world.data.qpos]}
         raise ValueError(f"unknown op {op!r}")
 
     def serve_forever(self) -> None:
