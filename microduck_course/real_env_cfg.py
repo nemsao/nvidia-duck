@@ -445,13 +445,13 @@ class MicroDuckSoccerRealV3eEnvCfg(MicroDuckSoccerRealV3dEnvCfg):
     """Bản 3e: sút kiểu soccer.rs. Đứng nhìn bóng 0,4 s, chỉ đi tiếp nếu vừa thấy bóng (0,35 s), rồi đầu về giữa 0,6 s mới
     sút (mạng sút của Pollen bắt đầu khi đầu còn cúi thì bóng không đi: check_kicks.py 0/32); mô hình cảm biến thấy cả
     bóng cắt mép ảnh như ball.rs (ở điểm sút 0,09 m ảnh render 85° thấy 100%, mô hình cũ 0%); góc nhìn 72° hoặc 85°
-    (duck-sim và camera GC2093 của face-board-v1); bóng lăn có lực cản 0,4–1,2 /s (cú sút đi 1,1–3 m; duck-sim 1,2 m)."""
+    (duck-sim và camera GC2093 của face-board-v1); bóng lăn có lực cản 0,6–2,0 /s (cú sút đi 0,7–2,2 m; duck-sim 0,6–1,2 m)."""
 
     def __post_init__(self):
         super().__post_init__()
         self.observations.policy.ball.params = {"pitch_offset_range": (-3.0, 1.0), "hfov_choices": (72.0, 85.0), "edge_partial": True}
         a = self.actions.joint_pos
-        a.prep_look, a.kick_confirm_s, a.ball_damping = True, 0.35, (0.4, 1.2)
+        a.prep_look, a.kick_confirm_s, a.ball_damping = True, 0.35, (0.6, 2.0)  # cú sút đi 0,7–2,2 m (duck-sim 0,6–1,2 m)
         a.prep_s, a.ready_s = 0.5, 0.6  # nhìn bóng 0,5 s rồi đầu về giữa 0,6 s (soccer.rs: settle 300 ms, ready 600 ms)
         a.still_m, a.still_window_s = 0.015, 0.2  # bóng phải đứng yên lúc nhìn (check_kicks.py: bóng trôi 6 cm khi chờ)
 

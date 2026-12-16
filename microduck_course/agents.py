@@ -152,8 +152,10 @@ class SoccerRealV3ePPORunnerCfg(SoccerRealV3PPORunnerCfg):
     """Bản 3e train tiếp từ v3d (vòng 3100): sút kiểu soccer.rs (nhìn bóng, bóng đứng yên, đầu về giữa rồi sút), mắt thấy bóng
     sát chân như ball.rs, bóng có lực cản (RealV3e)."""
 
-    max_iterations = 2500
+    max_iterations = 2300
     run_name = "v3e"
     resume = True
-    load_run = "2026-12-16_05-52-37_v3d"
-    load_checkpoint = "model_3100.pt"
+    # Lượt đầu (2026-12-16_07-36-46_v3e) train tiếp từ v3d model_3100 với lực cản bóng 0,4–1,2 /s; tới vòng 3300 đổi sang
+    # 0,6–2,0 /s cho khớp duck-sim (kick_protocol.py: bóng đi 0,6–0,8 m) và train tiếp từ đó.
+    load_run = "2026-12-16_07-36-46_v3e"
+    load_checkpoint = "model_3300.pt"
