@@ -517,6 +517,17 @@ class MicroDuckSoccerRealV3fEnvCfg(MicroDuckSoccerRealV3eEnvCfg):
 
 
 @configclass
+class MicroDuckSoccerRealV3gEnvCfg(MicroDuckSoccerRealV3fEnvCfg):
+    """Bản 3g: như RealV3f, nhưng bóng chịu lực cản lăn giảm tốc đều 0,5–1,5 m/s² (cú sút 1,35 m/s đi 0,6–1,8 m; duck-sim
+    0,6–1,2 m) thay cho giảm theo e^(-k t): với kiểu cũ bóng chậm bò mãi, qua được kiểm tra "bóng yên" rồi vẫn trôi 2–3 cm
+    trong 0,6 s đầu về giữa, tới lúc sút đã ở mép tầm chân (check_kicks.py, v3f vòng 4200: 49 cú, 8% bóng đi)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.joint_pos.ball_damping, self.actions.joint_pos.ball_decel = (0.0, 0.0), (0.5, 1.5)
+
+
+@configclass
 class MicroDuckSoccerRealCamEnvCfg(MicroDuckSoccerRealEnvCfg):
     def __post_init__(self):
         super().__post_init__()

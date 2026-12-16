@@ -170,3 +170,14 @@ class SoccerRealV3fPPORunnerCfg(SoccerRealV3PPORunnerCfg):
     resume = True
     load_run = "2026-12-16_07-51-28_v3e"
     load_checkpoint = "model_3600.pt"
+
+
+@configclass
+class SoccerRealV3gPPORunnerCfg(SoccerRealV3PPORunnerCfg):
+    """Bản 3g train tiếp từ v3f (real_env_cfg: RealV3g — bóng chịu lực cản lăn giảm tốc đều)."""
+
+    max_iterations = 1500
+    run_name = "v3g"
+    resume = True
+    load_run = "2026-12-16_08-21-45_v3f"
+    load_checkpoint = "model_4300.pt"

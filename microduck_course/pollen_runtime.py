@@ -34,12 +34,17 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self._gaze_goal = torch.zeros(n, dtype=torch.bool, device=self.device)
         self._kick_want = torch.zeros(n, dtype=torch.bool, device=self.device)
         self._ball_k = torch.zeros(n, device=self.device)  # 1/s, lực cản lăn của lượt (ball_damping)
+        self._ball_a = torch.zeros(n, device=self.device)  # m/s², lực cản lăn kiểu giảm tốc đều của lượt (ball_decel)
         self._settle_ref = torch.zeros(n, 2, device=self.device)  # bóng (khung odom) ở lần thấy đầu tiên lúc đứng nhìn bóng
         self._settle_t = torch.full((n,), -1.0, device=self.device)  # mode_time lúc đó, < 0 = chưa thấy
         self._all_ids = torch.arange(n, device=self.device)
         self.head_cmd = torch.zeros(n, 4, device=self.device)  # neck_pitch, head_pitch, head_yaw, head_roll (so với tư thế gốc)
         self._body_cmd = torch.zeros(n, 6, device=self.device)
         self.kicks_started = torch.zeros(n, device=self.device)
+        # check_kicks.py bật track_prep: đếm lý do thôi sút (ra khỏi vùng, không vừa thấy, chưa thấy lần nào lúc nhìn, chưa đủ
+        # still_window_s, bóng còn lăn, chưa đúng điểm sút, quá prep_max_s, tổng).
+        self.track_prep = False
+        self.prep_stats = torch.zeros(8, device=self.device)
         self.gaze_enabled = True  # check_falls.py: tắt để so số lần ngã khi đầu đứng yên
         self.camera_hook = None  # real_env_cfg.perceive gắn vào: đặt camera theo đầu ở nhịp tầng dưới, ngay trước bước vật lý
         head = torch.tensor([("neck" in j) or ("head" in j) for j in self._joint_term._joint_names], device=self.device)
@@ -129,6 +134,12 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
             else:
                 ready = prep & (self.mode_time >= c.prep_s)
                 go = ready & ok
+            if self.track_prep and c.still_m > 0:
+                fail = ready & ~go
+                for j, bad in enumerate((~loose, p.est.ball_age >= c.kick_confirm_s, self._settle_t < 0,
+                                         (self._settle_t >= 0) & (waited < c.still_window_s), moved > c.still_m, ~in_spot,
+                                         self.mode_time >= max(c.prep_max_s, c.prep_s), torch.ones_like(fail))):
+                    self.prep_stats[j] += (fail & bad).sum()
             # ready_s > 0 (bài RealV3e, như soccer.rs): sau lúc đứng nhìn bóng, đầu về giữa ready_s rồi mới sút — mạng sút được
             # train từ tư thế đứng nhìn thẳng, bắt đầu khi đầu còn cúi thì bóng gần như không đi.
             self.mode = torch.where(go, self.READY if c.ready_s > 0 else self.KICK, torch.where(ready & ~go, self.WALK, self.mode))
@@ -172,12 +183,19 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         if self._counter == 1:  # vừa chạy một nhịp tầng dưới
             if self.camera_hook is not None:
                 self.camera_hook()
-            if self._ball is not None and self.cfg.ball_damping[1] > 0:
-                # Lực cản lăn của sân (bài RealV3e): vận tốc bóng giảm theo e^(-k t), k mỗi lượt trong ball_damping. Cú sút
-                # 1,35 m/s đi khoảng 1,35 / k m; duck-sim đo 1,1–1,2 m, Isaac Lab không cản thì 3,3 m.
-                f = torch.exp(-self._ball_k * self._env.physics_dt * self.cfg.low_level_decimation).unsqueeze(-1)
-                vel = torch.cat((self._ball.data.root_lin_vel_w.torch * f, self._ball.data.root_ang_vel_w.torch * f), -1)
-                vel[:, 2] = self._ball.data.root_lin_vel_w.torch[:, 2]  # không cản theo phương đứng
+            if self._ball is not None and (self.cfg.ball_damping[1] > 0 or self.cfg.ball_decel[1] > 0):
+                # Lực cản lăn của sân, mỗi lượt một giá trị: ball_damping (bài RealV3e) làm vận tốc giảm theo e^(-k t) — bóng chậm
+                # cứ bò mãi; ball_decel (bài RealV3g) làm tốc độ giảm đều a m/s² như lực cản lăn thật (và rolling friction của
+                # MuJoCo trong duck-sim): cú sút 1,35 m/s đi 1,35² / 2a m, bóng chậm dừng hẳn. Isaac Lab không cản thì 3,3 m.
+                dt = self._env.physics_dt * self.cfg.low_level_decimation
+                lin = self._ball.data.root_lin_vel_w.torch
+                f = torch.exp(-self._ball_k * dt)
+                if self.cfg.ball_decel[1] > 0:
+                    speed = torch.linalg.norm(lin[:, :2], dim=-1).clamp_min(1e-6)
+                    f = f * (1.0 - self._ball_a * dt / speed).clamp(0.0, 1.0)
+                f = f.unsqueeze(-1)
+                vel = torch.cat((lin * f, self._ball.data.root_ang_vel_w.torch * f), -1)
+                vel[:, 2] = lin[:, 2]  # không cản theo phương đứng
                 self._ball.write_root_velocity_to_sim_index(root_velocity=vel, env_ids=self._all_ids)
 
     def _command_mask(self, dim: int) -> torch.Tensor:
@@ -218,6 +236,8 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self._settle_t[ids] = -1.0
         lo, hi = self.cfg.ball_damping
         self._ball_k[ids] = lo + (hi - lo) * torch.rand(k, device=self.device)
+        lo, hi = self.cfg.ball_decel
+        self._ball_a[ids] = lo + (hi - lo) * torch.rand(k, device=self.device)
 
 
 @configclass
@@ -251,7 +271,8 @@ class PollenRuntimeActionCfg(soccer_rl.HighLevelVelocityActionCfg):
     kick_memory_s: float = 0.35  # kick_action: bóng phải được thấy trong ngần này giây (sát chân camera không thấy bóng)
     prep_look: bool = False  # bài RealV3e: đứng chờ sút thì cúi đầu nhìn bóng (giữ lệnh đầu, bỏ nhìn khung)
     kick_confirm_s: float = 0.0  # > 0: cuối lúc đứng chờ phải thấy bóng trong ngần này giây mới sút (soccer.rs settle + ready)
-    ball_damping: tuple[float, float] = (0.0, 0.0)  # 1/s, lực cản lăn ngẫu nhiên mỗi lượt (bài RealV3e: 0,4–1,2)
+    ball_damping: tuple[float, float] = (0.0, 0.0)  # 1/s, lực cản lăn ngẫu nhiên mỗi lượt (bài RealV3e: 0,6–2,0)
+    ball_decel: tuple[float, float] = (0.0, 0.0)  # m/s², lực cản lăn giảm tốc đều mỗi lượt (bài RealV3g: 0,5–1,5)
     robotd_targets: bool = False  # góc đặt khớp như robotd trên robot thật (eval_soccer.py --robotd_targets)
     walk_action_scale: float = 0.9  # policy.action_scale khi đi (robotd.toml); lúc đứng robotd dùng 1,0
     head_lowpass: float = 0.5  # policy.head_lowpass
