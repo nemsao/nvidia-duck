@@ -19,8 +19,8 @@ from isaaclab.app import add_launcher_args, launch_simulation
 import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 
-TASK = "IsaacContrib-Soccer-Real-MicroDuck"
 parser = argparse.ArgumentParser()
+parser.add_argument("--task", default="IsaacContrib-Soccer-Real-MicroDuck", help="não bản 3e: RealV3e")
 parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--npz", required=True, help="policy.npz do export_policy.py ghi")
 parser.add_argument("--num_envs", type=int, default=32)
@@ -30,6 +30,7 @@ add_launcher_args(parser)
 parser.set_defaults(device=None, visualizer=["none"])
 args, hydra_args = setup_preset_cli(parser, None)
 sys.argv = [sys.argv[0]] + hydra_args
+TASK = args.task
 
 env_cfg, agent_cfg = resolve_task_config(TASK, "rsl_rl_cfg_entry_point")
 env_cfg.scene.num_envs = args.num_envs
@@ -68,7 +69,7 @@ with launch_simulation(env_cfg, args):
 
     term._update_skills = spy
     net = Policy(args.npz)
-    brains = [Brain(net, RuntimeCfg(field_x=FIELD_X)) for _ in range(n)]
+    brains = [Brain(net, RuntimeCfg.for_policy(net, FIELD_X)) for _ in range(n)]
     for b in brains:
         b.reset()
     first = [None] * n  # lần lệch đầu tiên của mỗi sân

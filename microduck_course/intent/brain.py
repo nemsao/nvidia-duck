@@ -3,8 +3,8 @@
 Một vịt, một môi trường; giữ đúng trạng thái và đúng công thức của mô phỏng để hai bản đọc song song:
   - perception.py: Estimator (trí nhớ bóng và sân trong khung odometry), BALL_R, MEMORY_S;
   - real_env_cfg.py: perceive.__call__ (khối quan sát bóng 6-D và khung thành 6-D), kick_view, gaze_view,
-    head_state, skill_state, GOAL_MEMORY_S và thứ tự 24 chiều của ObservationsCfg.PolicyCfg
-    (bóng 6, khung 6, odom 3, đầu 2, kỹ năng 3, hành động trước 4);
+    shot_view, head_state, skill_state, GOAL_MEMORY_S và thứ tự 24 chiều của ObservationsCfg.PolicyCfg
+    (bóng 6, khung 6, odom 3, đầu 2, kỹ năng 3, hành động trước 4; não bản 3 có 5 hành động, 25 chiều);
   - pollen_runtime.py: PollenRuntimeAction.process_actions / _update_skills / _update_gaze, PollenRuntimeActionCfg;
   - soccer_rl.py: HighLevelVelocityAction (WALK, DOWN, KICK), HighLevelVelocityActionCfg.
 """
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-WALK, DOWN, KICK, PREP = 0, 1, 2, 3  # soccer_rl.HighLevelVelocityAction + pollen_runtime.PollenRuntimeAction
+WALK, DOWN, KICK, PREP, READY = 0, 1, 2, 3, 4  # soccer_rl.HighLevelVelocityAction + pollen_runtime.PollenRuntimeAction
 F32 = np.float32  # đồng hồ và tuổi ký ức cộng dồn bằng float32 như tensor của mô phỏng: ngưỡng (3 s, 0,6 s, ...) mới khớp từng nhịp
 
 
@@ -73,6 +73,27 @@ class RuntimeCfg:
     memory_s: float = 3.0  # MEMORY_S: quên bóng sau 3 s không thấy
     goal_memory_s: float = 20.0  # GOAL_MEMORY_S: quá lâu không thấy cột thì coi như không biết
     goal_look_height: float = 0.12  # gaze_view: độ cao nhìn vào khung thành
+    # Não bản 3 (bài RealV3e): não tự xin sút, runtime sút kiểu soccer.rs. Mặc định tắt như PollenRuntimeActionCfg.
+    kick_action: bool = False  # hành động thứ 5 > 0 là não xin sút (thay điều kiện kick_heading_deg)
+    shot_half_width: float = 0.25  # m: đường bóng dự đoán phải cắt vạch khung trong ±0,25 m
+    kick_bias_deg: tuple = (12.2, -1.4)  # hướng bóng so với thân: chân trái, chân phải
+    kick_memory_s: float = 0.35  # kick_action: bóng phải được thấy trong ngần này giây
+    prep_look: bool = False  # đứng chờ sút thì cúi đầu nhìn bóng
+    kick_confirm_s: float = 0.0  # > 0: cuối lúc đứng nhìn bóng phải thấy bóng trong ngần này giây
+    ready_s: float = 0.0  # > 0: sau prep_s, đầu về giữa ngần này giây rồi mới sút (ready_ms của soccer.rs)
+    still_m: float = 0.0  # > 0: lúc đứng nhìn bóng, hai lần thấy cách nhau >= still_window_s phải lệch <= still_m
+    still_window_s: float = 0.2
+
+    @classmethod
+    def v3e(cls, field_x: float) -> "RuntimeCfg":
+        """Thông số runtime của bài RealV3e (real_env_cfg.MicroDuckSoccerRealV3eEnvCfg và các bài cha V3d, V3c, V3)."""
+        return cls(field_x=field_x, kick_action=True, kick_spot=(0.09, 0.042), kick_tol=(0.025, 0.015), kick_memory_s=1.5,
+                   prep_look=True, kick_confirm_s=0.35, prep_s=0.5, ready_s=0.6, still_m=0.015, still_window_s=0.2)
+
+    @classmethod
+    def for_policy(cls, policy: "Policy", field_x: float) -> "RuntimeCfg":
+        """Não 5 hành động là bản 3e, 4 hành động là bản 1 / 2."""
+        return cls.v3e(field_x) if policy.layers[-1][0].shape[0] == 5 else cls(field_x=field_x)
 
 
 @dataclass
@@ -104,8 +125,11 @@ class Brain:
         self.head_cmd = np.zeros(4, dtype=np.float64)  # neck_pitch, head_pitch, head_yaw, head_roll
         self.target = np.zeros(3, dtype=np.float64)
         self.gaze_goal = False
-        self.last_action = np.zeros(4, dtype=np.float64)
-        self.obs = np.zeros(24, dtype=np.float32)
+        self.kick_want = False
+        self.settle_ref = np.zeros(2, dtype=np.float64)  # bóng (khung odom) ở lần thấy đầu tiên lúc đứng nhìn bóng
+        self.settle_t = F32(-1)  # mode_time lúc đó, < 0 = chưa thấy
+        self.last_action = np.zeros(5 if cfg.kick_action else 4, dtype=np.float64)
+        self.obs = np.zeros(20 + len(self.last_action), dtype=np.float32)
         self.reset()
 
     # --- Estimator (perception.py) ---
@@ -124,6 +148,8 @@ class Brain:
         self.head_cmd[:] = 0.0
         self.target[:] = 0.0
         self.gaze_goal = False
+        self.kick_want = False
+        self.settle_t = F32(-1)
         self.last_action[:] = 0.0
 
     def to_odom(self, rel_b):
@@ -188,7 +214,7 @@ class Brain:
             )
         )
         head = self.head_cmd[1:3] / np.array((c.max_head_pitch, c.max_head_yaw))  # head_state
-        busy = float(self.mode == PREP or self.mode == KICK)  # skill_state
+        busy = float(self.mode in (PREP, READY, KICK))  # skill_state
         rest = min(max(float((self.kick_ready_at - self.clock) / F32(c.kick_s + c.kick_cooldown_s)), 0.0), 1.0)
         skill = np.array((busy, rest, float(self.mode == DOWN)))
         self.obs = np.concatenate(
@@ -200,7 +226,7 @@ class Brain:
 
     def think(self, odom, vel, ball_b, ball_seen, posts_b, posts_seen, dt: float = 0.1) -> np.ndarray:
         """odom = (x, y, yaw) do robot đưa vào (không tích phân vận tốc); vel = (vx, vy, wz) đo được; ball_b (2,) và
-        posts_b (4, 2) trong khung thân; posts_seen (4,) bool. Trả hành động (4,) float32."""
+        posts_b (4, 2) trong khung thân; posts_seen (4,) bool. Trả hành động (4,) hoặc (5,) float32."""
         self.ball_age = self.ball_age + F32(dt)  # Estimator.step_odometry
         self.goal_age = self.goal_age + F32(dt)
         self.odom[:] = np.asarray(odom, dtype=np.float64)
@@ -215,6 +241,8 @@ class Brain:
         self.last_action = np.asarray(action, dtype=np.float64)  # thô, không cắt
         self.target = np.clip(self.last_action[:3], -1.0, 1.0) * np.array(self.cfg.command_scale)  # process_actions
         self.gaze_goal = bool(self.last_action[3] > 0.0)
+        if self.cfg.kick_action:
+            self.kick_want = bool(self.last_action[4] > 0.0)
         return action
 
     # --- kick_view / gaze_view (real_env_cfg.py) ---
@@ -229,6 +257,22 @@ class Brain:
             facing = True
         return rel, self.ball_age < F32(0.35), facing
 
+    def shot_view(self):
+        """Nếu sút ngay, đường bóng (hướng thân cộng độ lệch của chân sẽ dùng) có cắt vạch khung tấn công trong
+        ±shot_half_width không. Trả bóng trong khung thân, thấy trong kick_memory_s, vào khung."""
+        c = self.cfg
+        rel, goal = self.to_body(self.ball), self.to_body(self.goal)
+        cy, sy = math.cos(self.odom[2]), math.sin(self.odom[2])
+        axis = np.array((cy * self.axis[0] + sy * self.axis[1], -sy * self.axis[0] + cy * self.axis[1]))
+        bias = math.radians(c.kick_bias_deg[0] if rel[1] >= 0 else c.kick_bias_deg[1])
+        d = np.array((math.cos(bias), math.sin(bias)))
+        along = float((d * axis).sum())
+        t = float(((goal - rel) * axis).sum()) / max(along, 1e-3)
+        miss = rel + t * d - goal
+        lateral = -miss[0] * axis[1] + miss[1] * axis[0]
+        on = (self.goal_age < F32(c.goal_memory_s)) and along > 0.2 and t > 0 and abs(lateral) <= c.shot_half_width
+        return rel, self.ball_age < F32(c.kick_memory_s), on
+
     def gaze_view(self, goal_mode: bool):
         ball, ball_known = self.to_body(self.ball), self.ball_age < F32(self.cfg.memory_s)
         goal, goal_known = self.to_body(self.goal), self.goal_age < F32(self.cfg.goal_memory_s)
@@ -242,7 +286,8 @@ class Brain:
     def _update_gaze(self, dt: float):
         """Đầu nhìn vào vật (bóng hoặc khung thành theo ước lượng); chưa biết vật ở đâu thì quét ngang."""
         c = self.cfg
-        target, known, height = self.gaze_view(self.gaze_goal)
+        goal_mode = self.gaze_goal and not (c.prep_look and self.mode == PREP)  # đứng chờ sút: nhìn bóng để xác nhận
+        target, known, height = self.gaze_view(goal_mode)
         dist = max(float(np.linalg.norm(target)), 0.05)
         yaw = math.atan2(target[1], target[0])
         down = math.atan2(c.camera_height - height, dist)
@@ -272,7 +317,11 @@ class Brain:
         if kicked:
             self.mode, self.mode_time = WALK, F32(0)
 
-        rel, fresh, facing = self.kick_view(c.kick_heading_deg)
+        if c.kick_action:  # não xin sút; chỉ sút khi đường bóng dự đoán vào khung
+            rel, fresh, facing = self.shot_view()
+            facing = facing and self.kick_want
+        else:
+            rel, fresh, facing = self.kick_view(c.kick_heading_deg)
         spot = np.array(c.kick_spot)
         tol = np.array(c.kick_tol)
         err = np.abs(np.array((rel[0] - spot[0], abs(rel[1]) - spot[1])))
@@ -282,16 +331,31 @@ class Brain:
         if start:
             self.kick_foot = 1 if rel[1] < 0 else 0  # bóng bên phải → chân phải
             self.mode, self.mode_time = PREP, F32(0)
+            self.settle_t = F32(-1)
+        if self.mode == PREP and self.ball_age < F32(1e-6) and self.settle_t < 0:  # lần thấy đầu tiên lúc đứng nhìn
+            self.settle_ref, self.settle_t = self.ball.copy(), self.mode_time
         ready = (self.mode == PREP) and (self.mode_time >= F32(c.prep_s))
         go = ready and loose
+        if c.kick_confirm_s > 0:  # cuối lúc đứng nhìn bóng phải vừa thấy bóng
+            go = go and self.ball_age < F32(c.kick_confirm_s)
+        if c.still_m > 0:  # và bóng đứng yên
+            waited = self.mode_time - self.ball_age - self.settle_t
+            moved = float(np.linalg.norm(self.ball - self.settle_ref))
+            go = go and self.settle_t >= 0 and waited >= F32(c.still_window_s) and moved <= c.still_m
         if ready:
-            self.mode, self.mode_time = (KICK if go else WALK), F32(0)
-        if go:
+            self.mode, self.mode_time = ((READY if c.ready_s > 0 else KICK) if go else WALK), F32(0)
+        fire = go
+        if c.ready_s > 0:  # đầu về giữa ready_s rồi mới sút (mạng sút được train từ tư thế nhìn thẳng)
+            fire = self.mode == READY and self.mode_time >= F32(c.ready_s)
+            if fire:
+                self.mode, self.mode_time = KICK, F32(0)
+        if fire:
             self.kick_ready_at = self.clock + F32(c.kick_s) + F32(c.kick_cooldown_s)
         self._update_gaze(dt)
 
         walking = self.mode == WALK
+        looking = c.prep_look and self.mode == PREP  # đứng nhìn bóng: giữ lệnh đầu, vận tốc 0
         twist = tuple(float(v) for v in self.target) if walking else (0.0, 0.0, 0.0)
-        head = tuple(float(v) for v in self.head_cmd) if walking else (0.0, 0.0, 0.0, 0.0)
-        kick = ("kick_right" if self.kick_foot == 1 else "kick_left") if go else None
+        head = tuple(float(v) for v in self.head_cmd) if (walking or looking) else (0.0, 0.0, 0.0, 0.0)
+        kick = ("kick_right" if self.kick_foot == 1 else "kick_left") if fire else None
         return Intent(twist=twist, head=head, kick=kick, mode=self.mode)

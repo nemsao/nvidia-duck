@@ -150,7 +150,8 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    brain = Brain(Policy(args.npz), RuntimeCfg(field_x=args.field_x))
+    net = Policy(args.npz)
+    brain = Brain(net, RuntimeCfg.for_policy(net, args.field_x))  # 5 hành động: luật sút bản 3e
 
     robot = RobotLink(args.robot_sock).subscribe(hz=50)
     try:
