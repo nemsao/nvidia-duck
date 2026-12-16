@@ -180,10 +180,10 @@ class perceive(ManagerTermBase):
             facing = torch.ones_like(facing)
         return rel, e.ball_age < 0.35, facing
 
-    def shot_view(self, half_w: float, bias_left_deg: float, bias_right_deg: float):
+    def shot_view(self, half_w: float, bias_left_deg: float, bias_right_deg: float, memory_s: float = 0.35):
         """Nếu sút ngay bây giờ, đường bóng có vào khung tấn công (theo ước lượng) không: hướng thân cộng độ lệch của chân sẽ
-        dùng (bóng bên trái → chân trái), cắt vạch khung cách tâm khung không quá half_w. Trả bóng trong khung thân, vừa
-        thấy, vào khung."""
+        dùng (bóng bên trái → chân trái), cắt vạch khung cách tâm khung không quá half_w. Trả bóng trong khung thân, thấy
+        trong memory_s giây gần nhất (bóng sát chân thì camera không thấy: sút theo trí nhớ như soccer.rs), vào khung."""
         e = self.est
         rel, goal = e.to_body(e.ball), e.to_body(e.goal)
         c, s = torch.cos(e.odom[:, 2]), torch.sin(e.odom[:, 2])
@@ -195,7 +195,7 @@ class perceive(ManagerTermBase):
         miss = rel + t.unsqueeze(-1) * d - goal
         lateral = -miss[:, 0] * axis[:, 1] + miss[:, 1] * axis[:, 0]
         on = (e.goal_age < GOAL_MEMORY_S) & (along > 0.2) & (t > 0) & (lateral.abs() <= half_w)
-        return rel, e.ball_age < 0.35, on
+        return rel, e.ball_age < memory_s, on
 
     def gaze_view(self, goal_mode):
         e = self.est
@@ -425,6 +425,16 @@ class MicroDuckSoccerRealV3cEnvCfg(MicroDuckSoccerRealV3EnvCfg):
         super().__post_init__()
         self.actions.joint_pos.kick_spot = (0.09, 0.042)
         self.actions.joint_pos.kick_tol = (0.025, 0.015)
+
+
+@configclass
+class MicroDuckSoccerRealV3dEnvCfg(MicroDuckSoccerRealV3cEnvCfg):
+    """Bản 3d: như RealV3c nhưng sút theo trí nhớ: bóng ở điểm sút (0,09 m) nằm gần như dưới camera nên ít khi thấy; chỉ cần
+    đã thấy trong 1,5 s gần nhất (soccer.rs giữ bóng bằng odometry, tới 10 s khi ở gần). Ở 1500 vòng bản 3c sút 0,03 lần/lượt."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.joint_pos.kick_memory_s = 1.5
 
 
 @configclass
