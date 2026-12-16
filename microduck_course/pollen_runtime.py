@@ -85,15 +85,18 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self.mode_time = torch.where(kicked, 0.0, self.mode_time)
         p = getattr(self._env, "perception", None)
         if p is not None:
-            rel, fresh, facing = p.kick_view(c.kick_heading_deg)
+            if c.kick_action:  # não xin sút; runtime chỉ sút khi đường bóng dự đoán vào khung (trợ lý ngắm)
+                rel, fresh, facing = p.shot_view(c.shot_half_width, *c.kick_bias_deg)
+            else:
+                rel, fresh, facing = p.kick_view(c.kick_heading_deg)
             spot = torch.tensor(c.kick_spot, device=self.device)
             tol = torch.tensor(c.kick_tol, device=self.device)
             err = torch.stack((rel[:, 0] - spot[0], rel[:, 1].abs() - spot[1]), -1).abs()
             in_spot = (err <= tol).all(-1)
             loose = (err <= 2 * tol).all(-1)
-            # Luật của soccer.rs đòi hướng bóng → khung lệch <= kick_heading_deg; bài RealV3 để não tự xin sút (tự căn hướng,
-            # tự bù độ lệch của chân trái), runtime chỉ còn đòi bóng nằm đúng điểm sút và vừa thấy.
-            aim = self._kick_want if c.kick_action else facing
+            # Luật của soccer.rs đòi hướng bóng → khung lệch <= kick_heading_deg; bài RealV3 để não tự xin sút, runtime chỉ sút
+            # khi bóng nằm đúng điểm sút, vừa thấy, và đường bóng (đã tính độ lệch của chân) vào khung.
+            aim = (self._kick_want & facing) if c.kick_action else facing
             start = (self.mode == self.WALK) & (self.clock >= self.kick_ready_at) & in_spot & fresh & aim
             self.kick_foot = torch.where(start, (rel[:, 1] < 0).long(), self.kick_foot)  # bóng bên phải → chân phải
             self.mode = torch.where(start, self.PREP, self.mode)
@@ -185,7 +188,9 @@ class PollenRuntimeActionCfg(soccer_rl.HighLevelVelocityActionCfg):
     sweep_yaw: float = 1.0
     sweep_pitch: float = 0.3
     sweep_period_s: float = 4.0
-    kick_action: bool = False  # bài RealV3: thêm hành động thứ 5 để não tự xin sút (bỏ điều kiện hướng kick_heading_deg)
+    kick_action: bool = False  # bài RealV3: thêm hành động thứ 5 để não tự xin sút (thay điều kiện kick_heading_deg)
+    shot_half_width: float = 0.25  # m: đường bóng dự đoán phải cắt vạch khung trong ±0,25 m (miệng khung ±0,3 m, bóng 0,035 m)
+    kick_bias_deg: tuple[float, float] = (12.2, -1.4)  # hướng bóng so với thân: chân trái, chân phải (check_pollen.py --test kick)
     robotd_targets: bool = False  # góc đặt khớp như robotd trên robot thật (eval_soccer.py --robotd_targets)
     walk_action_scale: float = 0.9  # policy.action_scale khi đi (robotd.toml); lúc đứng robotd dùng 1,0
     head_lowpass: float = 0.5  # policy.head_lowpass

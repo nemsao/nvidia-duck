@@ -112,3 +112,14 @@ class SoccerRealV3PPORunnerCfg(SoccerRealPPORunnerCfg):
 
     max_iterations = 4000
     run_name = "v3"
+
+
+@configclass
+class SoccerRealV3bPPORunnerCfg(SoccerRealV3PPORunnerCfg):
+    """Bản 3 train tiếp từ vòng 500 của lượt đầu (khoản thưởng shot_ready bị lách: giữ bóng ở thế sút mà không sút)."""
+
+    max_iterations = 3500
+    run_name = "v3b"
+    resume = True
+    load_run = "2026-12-16_04-22-10_v3"
+    load_checkpoint = "model_500.pt"

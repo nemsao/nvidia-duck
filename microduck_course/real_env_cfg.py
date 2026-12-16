@@ -180,6 +180,23 @@ class perceive(ManagerTermBase):
             facing = torch.ones_like(facing)
         return rel, e.ball_age < 0.35, facing
 
+    def shot_view(self, half_w: float, bias_left_deg: float, bias_right_deg: float):
+        """Nếu sút ngay bây giờ, đường bóng có vào khung tấn công (theo ước lượng) không: hướng thân cộng độ lệch của chân sẽ
+        dùng (bóng bên trái → chân trái), cắt vạch khung cách tâm khung không quá half_w. Trả bóng trong khung thân, vừa
+        thấy, vào khung."""
+        e = self.est
+        rel, goal = e.to_body(e.ball), e.to_body(e.goal)
+        c, s = torch.cos(e.odom[:, 2]), torch.sin(e.odom[:, 2])
+        axis = torch.stack((c * e.axis[:, 0] + s * e.axis[:, 1], -s * e.axis[:, 0] + c * e.axis[:, 1]), -1)
+        bias = torch.where(rel[:, 1] >= 0, math.radians(bias_left_deg), math.radians(bias_right_deg))
+        d = torch.stack((torch.cos(bias), torch.sin(bias)), -1)
+        along = (d * axis).sum(-1)
+        t = ((goal - rel) * axis).sum(-1) / along.clamp_min(1e-3)
+        miss = rel + t.unsqueeze(-1) * d - goal
+        lateral = -miss[:, 0] * axis[:, 1] + miss[:, 1] * axis[:, 0]
+        on = (e.goal_age < GOAL_MEMORY_S) & (along > 0.2) & (t > 0) & (lateral.abs() <= half_w)
+        return rel, e.ball_age < 0.35, on
+
     def gaze_view(self, goal_mode):
         e = self.est
         ball, ball_known = e.to_body(e.ball), e.ball_age < MEMORY_S
