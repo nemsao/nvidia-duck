@@ -123,3 +123,14 @@ class SoccerRealV3bPPORunnerCfg(SoccerRealV3PPORunnerCfg):
     resume = True
     load_run = "2026-12-16_04-22-10_v3"
     load_checkpoint = "model_500.pt"
+
+
+@configclass
+class SoccerRealV3cPPORunnerCfg(SoccerRealV3PPORunnerCfg):
+    """Bản 3 train tiếp từ v3b (vòng 1200) với điểm sút trong tầm chân (real_env_cfg: RealV3c)."""
+
+    max_iterations = 2000
+    run_name = "v3c"
+    resume = True
+    load_run = "2026-12-16_05-00-28_v3b"
+    load_checkpoint = "model_1200.pt"

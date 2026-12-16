@@ -416,6 +416,18 @@ class MicroDuckSoccerRealV3EnvCfg(MicroDuckSoccerRealV2EnvCfg):
 
 
 @configclass
+class MicroDuckSoccerRealV3cEnvCfg(MicroDuckSoccerRealV3EnvCfg):
+    """Bản 3c: như RealV3 nhưng điểm sút đặt nơi cú sút của Pollen chạm bóng trong mô phỏng (check_pollen.py --test kick
+    --grid): tâm bóng cách thân 0,07–0,11 m, lệch về phía chân sút 0,03–0,06 m thì bóng đi 1,3–1,45 m/s; từ 0,13 m trở ra
+    chân trượt hết. Điểm sút của soccer.rs (0,15 ± 0,04 m) phần lớn ngoài tầm chân. Trên robot thật phải đo lại (GĐ5)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.joint_pos.kick_spot = (0.09, 0.042)
+        self.actions.joint_pos.kick_tol = (0.025, 0.015)
+
+
+@configclass
 class MicroDuckSoccerRealCamEnvCfg(MicroDuckSoccerRealEnvCfg):
     def __post_init__(self):
         super().__post_init__()

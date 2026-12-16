@@ -45,6 +45,8 @@ parser.add_argument("--cam_pitch_offset", type=float, default=None, metavar="DEG
                     help="lệch chúc cố định của camera (độ; -2 = đầu chúc thêm 2° mà robotd không thấy, như duck-sim; 0 = bỏ "
                     "độ chúc ngẫu nhiên của bài RealV2/V3)")
 parser.add_argument("--kick_action", action="store_true", help="não có hành động thứ 5 xin sút (não bản 3) trên bài khác RealV3")
+parser.add_argument("--kick_spot", type=float, nargs=4, default=None, metavar=("X", "Y", "TX", "TY"),
+                    help="điểm sút và sai số (m), vd. 0.09 0.042 0.025 0.015 như bài RealV3c")
 add_launcher_args(parser)
 parser.set_defaults(device=None, visualizer=["none"])
 args, hydra_args = setup_preset_cli(parser, None)
@@ -70,6 +72,9 @@ if args.robotd_targets is not None:
     env_cfg.actions.joint_pos.walk_action_scale = args.robotd_targets
 if args.kick_action:
     env_cfg.actions.joint_pos.kick_action = True
+if args.kick_spot:
+    env_cfg.actions.joint_pos.kick_spot = tuple(args.kick_spot[:2])
+    env_cfg.actions.joint_pos.kick_tol = tuple(args.kick_spot[2:])
 args.device = env_cfg.sim.device
 
 with launch_simulation(env_cfg, args):

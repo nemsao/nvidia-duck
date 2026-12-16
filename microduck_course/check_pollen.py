@@ -34,6 +34,8 @@ parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--seconds", type=float, default=20.0)
 parser.add_argument("--foot", choices=["left", "right"], default="right")
 parser.add_argument("--kick_s", type=float, default=0.5)
+parser.add_argument("--grid", action="store_true",
+                    help="kick: mỗi vịt một vị trí bóng trên lưới x 0,05–0,25 m, lệch về phía chân sút 0–0,10 m (bước 2 cm)")
 parser.add_argument("--allcoll", action="store_true", help="walk: dùng thân va chạm toàn phần")
 parser.add_argument("--robotd", type=float, default=None, metavar="SCALE",
                     help="speed: góc đặt khớp như robotd trên robot thật (tác động × SCALE, lọc đầu 0,5 / chân 0,7)")
@@ -217,9 +219,14 @@ with launch_simulation(env_cfg, args):
         # Đặt bóng trước chân sút trong khung hướng của vịt (như lúc Pollen train: x 0,09 m, y ±0,042 m).
         yaw = robot.data.heading_w.torch
         side = -0.042 if args.foot == "right" else 0.042
-        off = torch.tensor((0.09, side), device=dev)
+        off = torch.tensor((0.09, side), device=dev).expand(n, 2)
+        if args.grid:  # vùng sút được: mỗi vịt một ô lưới (x, lệch ngang về phía chân sút)
+            gx = torch.arange(0.05, 0.2501, 0.02, device=dev)
+            gy = torch.arange(0.0, 0.1001, 0.02, device=dev)
+            cells = torch.cartesian_prod(gx, gy)[torch.arange(n, device=dev) % (len(gx) * len(gy))]
+            off = torch.stack((cells[:, 0], cells[:, 1] * (1.0 if side > 0 else -1.0)), -1)
         c, s = torch.cos(yaw), torch.sin(yaw)
-        xy = robot.data.root_pos_w.torch[:, :2] + torch.stack((c * off[0] - s * off[1], s * off[0] + c * off[1]), -1)
+        xy = robot.data.root_pos_w.torch[:, :2] + torch.stack((c * off[:, 0] - s * off[:, 1], s * off[:, 0] + c * off[:, 1]), -1)
         bpose = torch.zeros(n, 7, device=dev)
         bpose[:, :2] = xy
         bpose[:, 2] = u.scene.env_origins[:, 2] + 0.036
@@ -254,4 +261,15 @@ with launch_simulation(env_cfg, args):
         print(f"[POLLEN]   hướng bóng so với hướng vịt: TB {float(peak_dir[kicked].mean()) if kicked.any() else float('nan'):+.1f}°, "
               f"lệch tuyệt đối TB {float(peak_dir[kicked].abs().mean()) if kicked.any() else float('nan'):.1f}°", flush=True)
         print(f"[POLLEN]   bóng đi về trước TB {float(fwd.mean()):.2f} m sau 3 s; vịt ngã {int(fell.sum())}/{n}", flush=True)
+        if args.grid:  # bảng: tỷ lệ bóng đi > 1 m về trước, tốc độ đỉnh và hướng TB theo vị trí bóng
+            good = kicked & (fwd > 1.0) & ~fell
+            print(f"[POLLEN]   lưới (ô = tỷ lệ bóng đi > 1 m / tốc độ đỉnh m/s / hướng °); hàng x, cột lệch ngang về phía chân", flush=True)
+            for x in sorted({round(float(v), 2) for v in off[:, 0]}):
+                line = f"[POLLEN]   x {x:.2f}:"
+                for y in sorted({round(abs(float(v)), 2) for v in off[:, 1]}):
+                    m = ((off[:, 0] - x).abs() < 1e-3) & ((off[:, 1].abs() - y).abs() < 1e-3)
+                    if m.any():
+                        line += (f"  y{y:.2f} {float(good[m].float().mean()):.0%}/{float(peak[m].mean()):.2f}/"
+                                 f"{float(peak_dir[m].mean()):+.0f}")
+                print(line, flush=True)
     env.close()
