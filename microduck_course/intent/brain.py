@@ -83,6 +83,8 @@ class RuntimeCfg:
     ready_s: float = 0.0  # > 0: sau prep_s, đầu về giữa ngần này giây rồi mới sút (ready_ms của soccer.rs)
     still_m: float = 0.0  # > 0: lúc đứng nhìn bóng, hai lần thấy cách nhau >= still_window_s phải lệch <= still_m
     still_window_s: float = 0.2
+    prep_max_s: float = 0.0  # > 0: đứng nhìn bóng từ prep_s tới tối đa ngần này giây, chờ bóng nằm yên trong điểm sút
+    kick_bias_slope: tuple = (0.0, 0.0)  # độ / cm bóng lệch ra ngoài so với kick_spot y: chân trái, chân phải
 
     @classmethod
     def v3e(cls, field_x: float) -> "RuntimeCfg":
@@ -91,9 +93,17 @@ class RuntimeCfg:
                    prep_look=True, kick_confirm_s=0.35, prep_s=0.5, ready_s=0.6, still_m=0.015, still_window_s=0.2)
 
     @classmethod
+    def v3f(cls, field_x: float) -> "RuntimeCfg":
+        """Bài RealV3f: như v3e, đứng nhìn bóng 0,3–1,5 s chờ bóng nằm yên đúng điểm sút, hướng bóng theo độ lệch ngang."""
+        cfg = cls.v3e(field_x)
+        cfg.prep_s, cfg.prep_max_s = 0.3, 1.5
+        cfg.kick_tol, cfg.kick_bias_slope = (0.025, 0.02), (7.0, -5.5)
+        return cfg
+
+    @classmethod
     def for_policy(cls, policy: "Policy", field_x: float) -> "RuntimeCfg":
-        """Não 5 hành động là bản 3e, 4 hành động là bản 1 / 2."""
-        return cls.v3e(field_x) if policy.layers[-1][0].shape[0] == 5 else cls(field_x=field_x)
+        """Não 5 hành động là bản 3f (bản 3e dùng RuntimeCfg.v3e), 4 hành động là bản 1 / 2."""
+        return cls.v3f(field_x) if policy.layers[-1][0].shape[0] == 5 else cls(field_x=field_x)
 
 
 @dataclass
@@ -264,7 +274,9 @@ class Brain:
         rel, goal = self.to_body(self.ball), self.to_body(self.goal)
         cy, sy = math.cos(self.odom[2]), math.sin(self.odom[2])
         axis = np.array((cy * self.axis[0] + sy * self.axis[1], -sy * self.axis[0] + cy * self.axis[1]))
-        bias = math.radians(c.kick_bias_deg[0] if rel[1] >= 0 else c.kick_bias_deg[1])
+        out_cm = (abs(rel[1]) - c.kick_spot[1]) * 100.0
+        bias = math.radians(c.kick_bias_deg[0]) + math.radians(c.kick_bias_slope[0]) * out_cm if rel[1] >= 0 else (
+            math.radians(c.kick_bias_deg[1]) + math.radians(c.kick_bias_slope[1]) * out_cm)
         d = np.array((math.cos(bias), math.sin(bias)))
         along = float((d * axis).sum())
         t = float(((goal - rel) * axis).sum()) / max(along, 1e-3)
@@ -332,16 +344,25 @@ class Brain:
             self.kick_foot = 1 if rel[1] < 0 else 0  # bóng bên phải → chân phải
             self.mode, self.mode_time = PREP, F32(0)
             self.settle_t = F32(-1)
-        if self.mode == PREP and self.ball_age < F32(1e-6) and self.settle_t < 0:  # lần thấy đầu tiên lúc đứng nhìn
+        prep = self.mode == PREP
+        sighted = prep and self.ball_age < F32(1e-6) and self.settle_t < 0  # lần thấy đầu tiên lúc đứng nhìn
+        if c.prep_max_s > 0 and prep and self.ball_age < F32(1e-6):  # lệch quá still_m so với mốc: bóng còn lăn, lấy mốc mới
+            sighted = sighted or float(np.linalg.norm(self.ball - self.settle_ref)) > c.still_m
+        if sighted:
             self.settle_ref, self.settle_t = self.ball.copy(), self.mode_time
-        ready = (self.mode == PREP) and (self.mode_time >= F32(c.prep_s))
-        go = ready and loose
-        if c.kick_confirm_s > 0:  # cuối lúc đứng nhìn bóng phải vừa thấy bóng
-            go = go and self.ball_age < F32(c.kick_confirm_s)
+        ok = loose
+        if c.kick_confirm_s > 0:  # phải vừa thấy bóng
+            ok = ok and self.ball_age < F32(c.kick_confirm_s)
         if c.still_m > 0:  # và bóng đứng yên
             waited = self.mode_time - self.ball_age - self.settle_t
             moved = float(np.linalg.norm(self.ball - self.settle_ref))
-            go = go and self.settle_t >= 0 and waited >= F32(c.still_window_s) and moved <= c.still_m
+            ok = ok and self.settle_t >= 0 and waited >= F32(c.still_window_s) and moved <= c.still_m
+        if c.prep_max_s > 0:  # đứng nhìn tới khi bóng nằm yên đúng điểm sút; bóng ra khỏi vùng hoặc quá prep_max_s thì thôi
+            go = prep and self.mode_time >= F32(c.prep_s) and ok and in_spot
+            ready = go or (prep and (self.mode_time >= F32(c.prep_max_s) or not loose))
+        else:
+            ready = prep and self.mode_time >= F32(c.prep_s)
+            go = ready and ok
         if ready:
             self.mode, self.mode_time = ((READY if c.ready_s > 0 else KICK) if go else WALK), F32(0)
         fire = go

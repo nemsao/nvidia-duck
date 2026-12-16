@@ -90,7 +90,8 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         p = getattr(self._env, "perception", None)
         if p is not None:
             if c.kick_action:  # não xin sút; runtime chỉ sút khi đường bóng dự đoán vào khung (trợ lý ngắm)
-                rel, fresh, facing = p.shot_view(c.shot_half_width, *c.kick_bias_deg, c.kick_memory_s)
+                rel, fresh, facing = p.shot_view(c.shot_half_width, *c.kick_bias_deg, c.kick_memory_s, *c.kick_bias_slope,
+                                                 c.kick_spot[1])
             else:
                 rel, fresh, facing = p.kick_view(c.kick_heading_deg)
             spot = torch.tensor(c.kick_spot, device=self.device)
@@ -106,17 +107,28 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
             self.mode = torch.where(start, self.PREP, self.mode)
             self.mode_time = torch.where(start, 0.0, self.mode_time)
             self._settle_t = torch.where(start, -1.0, self._settle_t)
-            sighted = (self.mode == self.PREP) & (p.est.ball_age < 1e-6) & (self._settle_t < 0)  # lần thấy đầu tiên lúc đứng nhìn
+            prep = self.mode == self.PREP
+            sighted = prep & (p.est.ball_age < 1e-6) & (self._settle_t < 0)  # lần thấy đầu tiên lúc đứng nhìn
+            if c.prep_max_s > 0:  # lần thấy lệch quá still_m so với mốc: bóng còn lăn, lấy lần này làm mốc mới
+                drift = torch.linalg.norm(p.est.ball - self._settle_ref, dim=-1)
+                sighted = sighted | (prep & (p.est.ball_age < 1e-6) & (drift > c.still_m))
             self._settle_ref = torch.where(sighted[:, None], p.est.ball, self._settle_ref)
             self._settle_t = torch.where(sighted, self.mode_time, self._settle_t)
-            ready = (self.mode == self.PREP) & (self.mode_time >= c.prep_s)
-            go = ready & loose
-            if c.kick_confirm_s > 0:  # bài RealV3e: cuối lúc đứng nhìn bóng phải vừa thấy bóng, không thì thôi sút
-                go = go & (p.est.ball_age < c.kick_confirm_s)
-            if c.still_m > 0:  # và bóng đứng yên: lần thấy đầu và cuối cách nhau >= still_window_s, lệch <= still_m
+            ok = loose
+            if c.kick_confirm_s > 0:  # bài RealV3e: phải vừa thấy bóng (đầu cúi nhìn bóng), không thì thôi sút
+                ok = ok & (p.est.ball_age < c.kick_confirm_s)
+            if c.still_m > 0:  # và bóng đứng yên: lần thấy mốc và lần cuối cách nhau >= still_window_s, lệch <= still_m
                 moved = torch.linalg.norm(p.est.ball - self._settle_ref, dim=-1)
                 waited = self.mode_time - p.est.ball_age - self._settle_t
-                go = go & (self._settle_t >= 0) & (waited >= c.still_window_s) & (moved <= c.still_m)
+                ok = ok & (self._settle_t >= 0) & (waited >= c.still_window_s) & (moved <= c.still_m)
+            if c.prep_max_s > 0:
+                # Như settle của soccer.rs: đứng nhìn tới khi bóng nằm yên đúng điểm sút (ít nhất prep_s); bóng ra khỏi vùng gấp
+                # đôi sai số hoặc quá prep_max_s thì thôi.
+                go = prep & (self.mode_time >= c.prep_s) & ok & in_spot
+                ready = go | (prep & ((self.mode_time >= c.prep_max_s) | ~loose))
+            else:
+                ready = prep & (self.mode_time >= c.prep_s)
+                go = ready & ok
             # ready_s > 0 (bài RealV3e, như soccer.rs): sau lúc đứng nhìn bóng, đầu về giữa ready_s rồi mới sút — mạng sút được
             # train từ tư thế đứng nhìn thẳng, bắt đầu khi đầu còn cúi thì bóng gần như không đi.
             self.mode = torch.where(go, self.READY if c.ready_s > 0 else self.KICK, torch.where(ready & ~go, self.WALK, self.mode))
@@ -217,6 +229,8 @@ class PollenRuntimeActionCfg(soccer_rl.HighLevelVelocityActionCfg):
     max_delay_steps: int = 2  # trễ lệnh 1-2 bước tầng dưới (20-40 ms; Pollen ngẫu nhiên hoá 15-30 ms)
     prep_s: float = 0.6  # settle 300 ms + ready 600 ms của soccer.rs, gộp lại (ready_s = 0); bài RealV3e: chỉ phần nhìn bóng
     ready_s: float = 0.0  # > 0: sau prep_s, đầu về giữa ngần này giây rồi mới sút (ready_ms của soccer.rs)
+    prep_max_s: float = 0.0  # > 0: đứng nhìn bóng từ prep_s tới tối đa ngần này giây, chờ bóng nằm yên trong điểm sút
+    kick_bias_slope: tuple[float, float] = (0.0, 0.0)  # độ / cm bóng lệch ra ngoài so với kick_spot y: chân trái, chân phải
     still_m: float = 0.0  # > 0: lúc đứng nhìn bóng, bóng phải đứng yên (lệch <= still_m giữa hai lần thấy cách nhau
     still_window_s: float = 0.2  # >= ngần này giây); bóng còn lăn thì tới lúc sút đã ra khỏi tầm chân
     kick_cooldown_s: float = 2.5  # cooldown_ms

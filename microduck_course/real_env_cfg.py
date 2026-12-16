@@ -183,15 +183,19 @@ class perceive(ManagerTermBase):
             facing = torch.ones_like(facing)
         return rel, e.ball_age < 0.35, facing
 
-    def shot_view(self, half_w: float, bias_left_deg: float, bias_right_deg: float, memory_s: float = 0.35):
+    def shot_view(self, half_w: float, bias_left_deg: float, bias_right_deg: float, memory_s: float = 0.35,
+                  slope_left: float = 0.0, slope_right: float = 0.0, side_y: float = 0.042):
         """Nếu sút ngay bây giờ, đường bóng có vào khung tấn công (theo ước lượng) không: hướng thân cộng độ lệch của chân sẽ
-        dùng (bóng bên trái → chân trái), cắt vạch khung cách tâm khung không quá half_w. Trả bóng trong khung thân, thấy
-        trong memory_s giây gần nhất (bóng sát chân thì camera không thấy: sút theo trí nhớ như soccer.rs), vào khung."""
+        dùng (bóng bên trái → chân trái), cắt vạch khung cách tâm khung không quá half_w. Độ lệch đổi slope_* độ mỗi cm bóng
+        lệch ra ngoài so với side_y (check_pollen.py --test kick --grid: bóng lệch ra ngoài thì bóng bay ra ngoài). Trả bóng
+        trong khung thân, thấy trong memory_s giây gần nhất (bóng sát chân thì camera không thấy), vào khung."""
         e = self.est
         rel, goal = e.to_body(e.ball), e.to_body(e.goal)
         c, s = torch.cos(e.odom[:, 2]), torch.sin(e.odom[:, 2])
         axis = torch.stack((c * e.axis[:, 0] + s * e.axis[:, 1], -s * e.axis[:, 0] + c * e.axis[:, 1]), -1)
-        bias = torch.where(rel[:, 1] >= 0, math.radians(bias_left_deg), math.radians(bias_right_deg))
+        out_cm = (rel[:, 1].abs() - side_y) * 100.0
+        bias = torch.where(rel[:, 1] >= 0, math.radians(bias_left_deg) + math.radians(slope_left) * out_cm,
+                           math.radians(bias_right_deg) + math.radians(slope_right) * out_cm)
         d = torch.stack((torch.cos(bias), torch.sin(bias)), -1)
         along = (d * axis).sum(-1)
         t = ((goal - rel) * axis).sum(-1) / along.clamp_min(1e-3)
@@ -300,7 +304,46 @@ class ObservationsCfg:
     critic: CriticCfg = CriticCfg()
 
 
-@configclass
+def reset_set_piece(env, env_ids, prob: float, ball_dist=(0.3, 1.0), ball_y=(-0.3, 0.3), behind=(0.15, 0.45), yaw_noise=0.35):
+    """Bài RealV3f: một phần (prob) các lượt bắt đầu như đá phạt: bóng đứng yên cách vạch khung tấn công ball_dist m, vịt sau
+    bóng behind m trên đường từ khung qua bóng, quay về khung (± yaw_noise rad). Chạy sau reset_ball và reset_base."""
+    import isaaclab.utils.math as math_utils
+
+    if isinstance(env_ids, slice):
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    pick = env_ids[torch.rand(len(env_ids), device=env.device) < prob]
+    k = len(pick)
+    if k == 0:
+        return
+    dev = env.device
+
+    def u(lo_hi):
+        return lo_hi[0] + (lo_hi[1] - lo_hi[0]) * torch.rand(k, device=dev)
+
+    bx, by = FIELD_X - u(ball_dist), u(ball_y)
+    to_goal = torch.stack((FIELD_X - bx, -by), -1)
+    to_goal = to_goal / to_goal.norm(dim=-1, keepdim=True)
+    back = u(behind)
+    origins = env.scene.env_origins[pick]
+    ball = env.scene["ball"]
+    pose = ball.data.default_root_pose.torch[pick].clone()
+    pose[:, :3] += origins
+    pose[:, 0] += bx
+    pose[:, 1] += by
+    ball.write_root_pose_to_sim_index(root_pose=pose, env_ids=pick)
+    ball.write_root_velocity_to_sim_index(root_velocity=torch.zeros(k, 6, device=dev), env_ids=pick)
+    robot = env.scene["robot"]
+    pose = robot.data.default_root_pose.torch[pick].clone()
+    pose[:, :3] += origins
+    pose[:, 0] += bx - to_goal[:, 0] * back
+    pose[:, 1] += by - to_goal[:, 1] * back
+    yaw = torch.atan2(to_goal[:, 1], to_goal[:, 0]) + (2 * torch.rand(k, device=dev) - 1) * yaw_noise
+    zero = torch.zeros(k, device=dev)
+    pose[:, 3:7] = math_utils.quat_mul(pose[:, 3:7], math_utils.quat_from_euler_xyz(zero, zero, yaw))
+    robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=pick)
+    robot.write_root_velocity_to_sim_index(root_velocity=robot.data.default_root_vel.torch[pick].clone(), env_ids=pick)
+
+
 class kick_reward(ManagerTermBase):
     """Thưởng cú sút (bài RealV3). Nhớ mỗi sân đã bao lâu từ lúc bắt đầu cú sút gần nhất (đọc kicks_started của tầng hành
     động ở bước này, trước khi perceive xoá). kind = "goal": 1 khi bóng vào khung tấn công trong window_s sau cú sút;
@@ -454,6 +497,23 @@ class MicroDuckSoccerRealV3eEnvCfg(MicroDuckSoccerRealV3dEnvCfg):
         a.prep_look, a.kick_confirm_s, a.ball_damping = True, 0.35, (0.6, 2.0)  # cú sút đi 0,7–2,2 m (duck-sim 0,6–1,2 m)
         a.prep_s, a.ready_s = 0.5, 0.6  # nhìn bóng 0,5 s rồi đầu về giữa 0,6 s (soccer.rs: settle 300 ms, ready 600 ms)
         a.still_m, a.still_window_s = 0.015, 0.2  # bóng phải đứng yên lúc nhìn (check_kicks.py: bóng trôi 6 cm khi chờ)
+
+
+@configclass
+class MicroDuckSoccerRealV3fEnvCfg(MicroDuckSoccerRealV3eEnvCfg):
+    """Bản 3f: như RealV3e, nhưng (1) đứng nhìn bóng tới khi bóng nằm yên đúng điểm sút (0,3–1,5 s, như settle của soccer.rs;
+    bản 3e đứng đúng 0,5 s và thôi sút 14/17 lần vì bóng còn lăn), (2) bộ ngắm tính hướng bóng theo độ lệch ngang của bóng,
+    vùng sút ngang rộng hơn và (3) 30% lượt bắt đầu như đá phạt: bóng đứng yên cách khung 0,3–1 m, vịt sau bóng — nơi sút có
+    lợi (bóng duck-sim chỉ lăn 0,6–1,2 m), để não tập sút."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        a = self.actions.joint_pos
+        a.prep_s, a.prep_max_s = 0.3, 1.5
+        # Bóng lệch về chân sút 0,022–0,062 m (bản 3e: 0,027–0,057); hướng bóng đổi theo độ lệch (lưới sút, x 0,07–0,09 m):
+        # chân trái +7°/cm ra ngoài, chân phải -5,5°/cm.
+        a.kick_tol, a.kick_bias_slope = (0.025, 0.02), (7.0, -5.5)
+        self.events.set_piece = EventTerm(func=reset_set_piece, mode="reset", params={"prob": 0.3})
 
 
 @configclass

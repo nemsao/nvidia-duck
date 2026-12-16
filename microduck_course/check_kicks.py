@@ -61,11 +61,22 @@ with launch_simulation(env_cfg, args):
     rows = []  # (bóng thật x, y theo phía chân, ước lượng sai bao nhiêu, tốc độ sau 0,6 s, vào khung)
     start_true = torch.zeros(n, 2, device=dev)
     start_err = torch.zeros(n, device=dev)
+    term = u.action_manager.get_term("joint_pos")
+    want = starts = confirmed = aborted = 0  # bước não xin sút; lần bắt đầu đứng nhìn; qua xác nhận; thôi sút
+    prev_mode = term.mode.clone()
     obs, _ = env.reset()
     steps = int(args.seconds / u.step_dt)
     for k in range(steps):
         with torch.inference_mode():
-            obs, _, dones, _ = env.step(policy(obs))
+            act = policy(obs)
+            obs, _, dones, _ = env.step(act)
+        if act.shape[-1] > 4:
+            want += int((act[:, 4] > 0).sum())
+        mode = term.mode
+        starts += int(((mode == term.PREP) & (prev_mode != term.PREP)).sum())
+        confirmed += int(((mode == term.READY) & (prev_mode == term.PREP)).sum())
+        aborted += int(((mode == term.WALK) & (prev_mode == term.PREP)).sum())
+        prev_mode = mode.clone()
         pos, yaw = soccer_rl._robot(u)
         ball, vel = soccer_rl._ball(u)
         true_b = soccer_rl._to_body(ball - pos, yaw)
@@ -82,6 +93,8 @@ with launch_simulation(env_cfg, args):
             rows.append((float(start_true[i, 0]), float(start_true[i, 1].abs()), float(start_err[i]), float(torch.linalg.norm(v)),
                          ahead and abs(y_line) < GOAL_HALF_W))
         pending = torch.where(due | dones.bool(), torch.full_like(pending, -1), pending)
+    print(f"[KICK] não xin sút {want / (steps * n):.1%} số bước; bắt đầu đứng nhìn bóng {starts} lần, qua xác nhận {confirmed}, "
+          f"thôi sút {aborted} (bước 10 Hz, có thể sót)", flush=True)
     if not rows:
         print("[KICK] không có cú sút nào", flush=True)
     else:

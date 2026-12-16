@@ -62,6 +62,8 @@ FOUND_S = 30.0
 OUTCOMES = ("time_out", "scored", "own_goal")  # mã 0, 1, 2; kết thúc khác (vd. ngã ở bài score) là 3
 
 env_cfg, agent_cfg = resolve_task_config(args.task, "rsl_rl_cfg_entry_point")
+if getattr(env_cfg.events, "set_piece", None) is not None:  # đánh giá trên các lượt chuẩn, không có đá phạt của bài RealV3f
+    env_cfg.events.set_piece = None
 if args.runtime_from:  # luật runtime (sút, đầu, lực cản bóng, góc khớp) và tham số mắt của bài khác, vd. render não bản 3e
     src, _ = resolve_task_config(args.runtime_from, "rsl_rl_cfg_entry_point")
     env_cfg.actions.joint_pos = src.actions.joint_pos

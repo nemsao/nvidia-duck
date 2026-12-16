@@ -159,3 +159,14 @@ class SoccerRealV3ePPORunnerCfg(SoccerRealV3PPORunnerCfg):
     # 0,6–2,0 /s cho khớp duck-sim (kick_protocol.py: bóng đi 0,6–0,8 m) và train tiếp từ đó.
     load_run = "2026-12-16_07-36-46_v3e"
     load_checkpoint = "model_3300.pt"
+
+
+@configclass
+class SoccerRealV3fPPORunnerCfg(SoccerRealV3PPORunnerCfg):
+    """Bản 3f train tiếp từ v3e (real_env_cfg: RealV3f — đứng nhìn chờ bóng yên, 30% lượt đá phạt gần khung)."""
+
+    max_iterations = 2000
+    run_name = "v3f"
+    resume = True
+    load_run = "2026-12-16_07-51-28_v3e"
+    load_checkpoint = "model_3600.pt"
