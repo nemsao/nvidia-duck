@@ -528,6 +528,18 @@ class MicroDuckSoccerRealV3gEnvCfg(MicroDuckSoccerRealV3fEnvCfg):
 
 
 @configclass
+class MicroDuckSoccerRealV3hEnvCfg(MicroDuckSoccerRealV3gEnvCfg):
+    """Bản 3h: như RealV3g, nhưng lực cản bóng ngẫu nhiên rộng: theo tỉ lệ k 0–1,2 /s cộng giảm tốc đều 0–0,8 m/s². Bóng
+    duck-sim (vết trọng tài, bóng lăn tự do) chậm dần theo tỉ lệ ~0,5 /s (0,05–0,15 m/s² ở 0,1–0,4 m/s): bóng đẩy nhẹ lăn
+    thêm ~30 cm, còn với lực cản của bản 3g nó dừng sau ~1 cm, nên bản 3g rê bóng kém trong duck-sim (37/55, bản 2 43/55).
+    Dải mới chứa cả bóng không cản của bản 2 và bóng duck-sim; sàn thật chưa đo."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.joint_pos.ball_damping, self.actions.joint_pos.ball_decel = (0.0, 1.2), (0.0, 0.8)
+
+
+@configclass
 class MicroDuckSoccerRealCamEnvCfg(MicroDuckSoccerRealEnvCfg):
     def __post_init__(self):
         super().__post_init__()
