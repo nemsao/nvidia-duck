@@ -44,6 +44,7 @@ parser.add_argument("--robotd_targets", type=float, default=None, metavar="SCALE
 parser.add_argument("--cam_pitch_offset", type=float, default=None, metavar="DEG",
                     help="lệch chúc cố định của camera (độ; -2 = đầu chúc thêm 2° mà robotd không thấy, như duck-sim; 0 = bỏ "
                     "độ chúc ngẫu nhiên của bài RealV2/V3)")
+parser.add_argument("--runtime_from", default=None, help="bài lấy luật runtime và tham số mắt (vd. IsaacContrib-Soccer-RealV3e-MicroDuck)")
 parser.add_argument("--kick_action", action="store_true", help="não có hành động thứ 5 xin sút (não bản 3) trên bài khác RealV3")
 parser.add_argument("--kick_spot", type=float, nargs=4, default=None, metavar=("X", "Y", "TX", "TY"),
                     help="điểm sút và sai số (m), vd. 0.09 0.042 0.025 0.015 như bài RealV3c")
@@ -61,6 +62,10 @@ FOUND_S = 30.0
 OUTCOMES = ("time_out", "scored", "own_goal")  # mã 0, 1, 2; kết thúc khác (vd. ngã ở bài score) là 3
 
 env_cfg, agent_cfg = resolve_task_config(args.task, "rsl_rl_cfg_entry_point")
+if args.runtime_from:  # luật runtime (sút, đầu, lực cản bóng, góc khớp) và tham số mắt của bài khác, vd. render não bản 3e
+    src, _ = resolve_task_config(args.runtime_from, "rsl_rl_cfg_entry_point")
+    env_cfg.actions.joint_pos = src.actions.joint_pos
+    env_cfg.observations.policy.ball.params = dict(src.observations.policy.ball.params)
 env_cfg.scene.num_envs = args.num_envs
 env_cfg.seed = args.seed
 env_cfg.episode_length_s = args.episode_s
@@ -214,6 +219,7 @@ with launch_simulation(env_cfg, args):
         "robotd_targets": args.robotd_targets,
         "cam_pitch_offset": args.cam_pitch_offset,
         "kick_action": args.kick_action,
+        "runtime_from": args.runtime_from,
         "goal_rate": p,
         "goal_rate_se": math.sqrt(p * (1 - p) / max(int(done.sum()), 1)),
         "goal_rate_by_s": {f"{t:g}": share(goals & (seconds <= t + 1e-6)) for t in MARKS_S if t <= args.episode_s},

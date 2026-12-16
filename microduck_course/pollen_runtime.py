@@ -21,7 +21,7 @@ from .perception import BALL_R
 
 
 class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
-    PREP = 3
+    PREP, READY = 3, 4  # đứng chờ sút; đầu về giữa trước khi sút (ready_s > 0)
 
     cfg: PollenRuntimeActionCfg
 
@@ -33,6 +33,10 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self._delay = torch.ones(n, dtype=torch.long, device=self.device)
         self._gaze_goal = torch.zeros(n, dtype=torch.bool, device=self.device)
         self._kick_want = torch.zeros(n, dtype=torch.bool, device=self.device)
+        self._ball_k = torch.zeros(n, device=self.device)  # 1/s, lực cản lăn của lượt (ball_damping)
+        self._settle_ref = torch.zeros(n, 2, device=self.device)  # bóng (khung odom) ở lần thấy đầu tiên lúc đứng nhìn bóng
+        self._settle_t = torch.full((n,), -1.0, device=self.device)  # mode_time lúc đó, < 0 = chưa thấy
+        self._all_ids = torch.arange(n, device=self.device)
         self.head_cmd = torch.zeros(n, 4, device=self.device)  # neck_pitch, head_pitch, head_yaw, head_roll (so với tư thế gốc)
         self._body_cmd = torch.zeros(n, 6, device=self.device)
         self.kicks_started = torch.zeros(n, device=self.device)
@@ -101,13 +105,30 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
             self.kick_foot = torch.where(start, (rel[:, 1] < 0).long(), self.kick_foot)  # bóng bên phải → chân phải
             self.mode = torch.where(start, self.PREP, self.mode)
             self.mode_time = torch.where(start, 0.0, self.mode_time)
+            self._settle_t = torch.where(start, -1.0, self._settle_t)
+            sighted = (self.mode == self.PREP) & (p.est.ball_age < 1e-6) & (self._settle_t < 0)  # lần thấy đầu tiên lúc đứng nhìn
+            self._settle_ref = torch.where(sighted[:, None], p.est.ball, self._settle_ref)
+            self._settle_t = torch.where(sighted, self.mode_time, self._settle_t)
             ready = (self.mode == self.PREP) & (self.mode_time >= c.prep_s)
             go = ready & loose
-            self.mode = torch.where(go, self.KICK, torch.where(ready & ~loose, self.WALK, self.mode))
+            if c.kick_confirm_s > 0:  # bài RealV3e: cuối lúc đứng nhìn bóng phải vừa thấy bóng, không thì thôi sút
+                go = go & (p.est.ball_age < c.kick_confirm_s)
+            if c.still_m > 0:  # và bóng đứng yên: lần thấy đầu và cuối cách nhau >= still_window_s, lệch <= still_m
+                moved = torch.linalg.norm(p.est.ball - self._settle_ref, dim=-1)
+                waited = self.mode_time - p.est.ball_age - self._settle_t
+                go = go & (self._settle_t >= 0) & (waited >= c.still_window_s) & (moved <= c.still_m)
+            # ready_s > 0 (bài RealV3e, như soccer.rs): sau lúc đứng nhìn bóng, đầu về giữa ready_s rồi mới sút — mạng sút được
+            # train từ tư thế đứng nhìn thẳng, bắt đầu khi đầu còn cúi thì bóng gần như không đi.
+            self.mode = torch.where(go, self.READY if c.ready_s > 0 else self.KICK, torch.where(ready & ~go, self.WALK, self.mode))
             self.mode_time = torch.where(ready, 0.0, self.mode_time)
-            self.kick_ready_at = torch.where(go, self.clock + c.kick_s + c.kick_cooldown_s, self.kick_ready_at)
-            self.kick_started |= go
-            self.kicks_started += go.float()
+            fire = go
+            if c.ready_s > 0:
+                fire = (self.mode == self.READY) & (self.mode_time >= c.ready_s)
+                self.mode = torch.where(fire, self.KICK, self.mode)
+                self.mode_time = torch.where(fire, 0.0, self.mode_time)
+            self.kick_ready_at = torch.where(fire, self.clock + c.kick_s + c.kick_cooldown_s, self.kick_ready_at)
+            self.kick_started |= fire
+            self.kicks_started += fire.float()
         self._update_gaze(p, dt)
         walking = self.mode == self.WALK
         self._command[:] = torch.where(walking[:, None], self._hl_command, torch.zeros_like(self._hl_command))
@@ -122,7 +143,8 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         if p is None:
             target, known, height = torch.zeros(n, 2, device=self.device), torch.zeros(n, dtype=torch.bool, device=self.device), BALL_R
         else:
-            target, known, height = p.gaze_view(self._gaze_goal)
+            goal_mode = self._gaze_goal & ~(c.prep_look & (self.mode == self.PREP))  # đứng chờ sút: nhìn bóng để xác nhận
+            target, known, height = p.gaze_view(goal_mode)
         dist = target.norm(dim=-1).clamp_min(0.05)
         yaw = torch.atan2(target[:, 1], target[:, 0])
         down = torch.atan2(c.camera_height - height, dist)
@@ -135,8 +157,23 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
 
     def apply_actions(self):
         super().apply_actions()
-        if self.camera_hook is not None and self._counter == 1:  # vừa chạy một nhịp tầng dưới
-            self.camera_hook()
+        if self._counter == 1:  # vừa chạy một nhịp tầng dưới
+            if self.camera_hook is not None:
+                self.camera_hook()
+            if self._ball is not None and self.cfg.ball_damping[1] > 0:
+                # Lực cản lăn của sân (bài RealV3e): vận tốc bóng giảm theo e^(-k t), k mỗi lượt trong ball_damping. Cú sút
+                # 1,35 m/s đi khoảng 1,35 / k m; duck-sim đo 1,1–1,2 m, Isaac Lab không cản thì 3,3 m.
+                f = torch.exp(-self._ball_k * self._env.physics_dt * self.cfg.low_level_decimation).unsqueeze(-1)
+                vel = torch.cat((self._ball.data.root_lin_vel_w.torch * f, self._ball.data.root_ang_vel_w.torch * f), -1)
+                vel[:, 2] = self._ball.data.root_lin_vel_w.torch[:, 2]  # không cản theo phương đứng
+                self._ball.write_root_velocity_to_sim_index(root_velocity=vel, env_ids=self._all_ids)
+
+    def _command_mask(self, dim: int) -> torch.Tensor:
+        mask = super()._command_mask(dim)
+        if self.cfg.prep_look:  # đứng chờ sút vẫn giữ lệnh đầu (ô 51–54) để cúi nhìn bóng
+            idx = torch.arange(dim, device=self.device)
+            mask = mask & ~((self.mode == self.PREP)[:, None] & (idx >= 51) & (idx < 55))
+        return mask
 
     def _shape_targets(self):
         """Góc đặt khớp như robotd trên robot thật (control.rs), khi bật robotd_targets: góc gốc + hệ số × tác động (1,0
@@ -166,6 +203,9 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self._delay[ids] = torch.randint(1, self.cfg.max_delay_steps + 1, (k,), device=self.device)
         self._fresh[ids] = True
         self._kick_want[ids] = False
+        self._settle_t[ids] = -1.0
+        lo, hi = self.cfg.ball_damping
+        self._ball_k[ids] = lo + (hi - lo) * torch.rand(k, device=self.device)
 
 
 @configclass
@@ -175,7 +215,10 @@ class PollenRuntimeActionCfg(soccer_rl.HighLevelVelocityActionCfg):
     getup: bool = True
     cmd_alpha: float = 0.2  # robotd.toml
     max_delay_steps: int = 2  # trễ lệnh 1-2 bước tầng dưới (20-40 ms; Pollen ngẫu nhiên hoá 15-30 ms)
-    prep_s: float = 0.6  # settle 300 ms + ready 600 ms của soccer.rs, gộp lại
+    prep_s: float = 0.6  # settle 300 ms + ready 600 ms của soccer.rs, gộp lại (ready_s = 0); bài RealV3e: chỉ phần nhìn bóng
+    ready_s: float = 0.0  # > 0: sau prep_s, đầu về giữa ngần này giây rồi mới sút (ready_ms của soccer.rs)
+    still_m: float = 0.0  # > 0: lúc đứng nhìn bóng, bóng phải đứng yên (lệch <= still_m giữa hai lần thấy cách nhau
+    still_window_s: float = 0.2  # >= ngần này giây); bóng còn lăn thì tới lúc sút đã ra khỏi tầm chân
     kick_cooldown_s: float = 2.5  # cooldown_ms
     kick_spot: tuple[float, float] = (0.15, 0.05)  # kick_x_m, kick_y_m
     kick_tol: tuple[float, float] = (0.04, 0.025)  # tol_x_m, tol_y_m
@@ -192,6 +235,9 @@ class PollenRuntimeActionCfg(soccer_rl.HighLevelVelocityActionCfg):
     shot_half_width: float = 0.25  # m: đường bóng dự đoán phải cắt vạch khung trong ±0,25 m (miệng khung ±0,3 m, bóng 0,035 m)
     kick_bias_deg: tuple[float, float] = (12.2, -1.4)  # hướng bóng so với thân: chân trái, chân phải (check_pollen.py --test kick)
     kick_memory_s: float = 0.35  # kick_action: bóng phải được thấy trong ngần này giây (sát chân camera không thấy bóng)
+    prep_look: bool = False  # bài RealV3e: đứng chờ sút thì cúi đầu nhìn bóng (giữ lệnh đầu, bỏ nhìn khung)
+    kick_confirm_s: float = 0.0  # > 0: cuối lúc đứng chờ phải thấy bóng trong ngần này giây mới sút (soccer.rs settle + ready)
+    ball_damping: tuple[float, float] = (0.0, 0.0)  # 1/s, lực cản lăn ngẫu nhiên mỗi lượt (bài RealV3e: 0,4–1,2)
     robotd_targets: bool = False  # góc đặt khớp như robotd trên robot thật (eval_soccer.py --robotd_targets)
     walk_action_scale: float = 0.9  # policy.action_scale khi đi (robotd.toml); lúc đứng robotd dùng 1,0
     head_lowpass: float = 0.5  # policy.head_lowpass

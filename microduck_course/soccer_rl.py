@@ -214,8 +214,7 @@ class HighLevelVelocityAction(ActionTerm):
             obs = self._low_level_obs.compute_group("ll_policy", update_history=True)
             with torch.inference_mode():
                 if self.cfg.getup or self.kicks:
-                    busy = (self.mode != self.WALK)[:, None]
-                    obs = torch.where(busy & (torch.arange(obs.shape[-1], device=self.device) >= 48), 0.0, obs)
+                    obs = torch.where(self._command_mask(obs.shape[-1]), 0.0, obs)
                 actions = self.policy(obs)
                 if self.kicks:
                     kick = torch.where((self.kick_foot == 0)[:, None], self.kicks[0](obs), self.kicks[1](obs))
@@ -229,6 +228,10 @@ class HighLevelVelocityAction(ActionTerm):
 
     def _shape_targets(self):
         """Chỗ để lớp con đổi góc đặt khớp vừa tính ở nhịp tầng dưới (mặc định giữ nguyên)."""
+
+    def _command_mask(self, dim: int) -> torch.Tensor:
+        """Ô quan sát bị xoá của não đi bộ: cả khối lệnh (ô 48 trở đi) khi đang chờ sút, sút hoặc ngã."""
+        return (self.mode != self.WALK)[:, None] & (torch.arange(dim, device=self.device) >= 48)
 
     def reset(self, env_ids=None):
         self._joint_term.reset(env_ids)

@@ -103,13 +103,38 @@ class SensorModel:
 
     def __init__(self, rig: CameraRig, pixel_noise: float = 0.5, jitter_deg: float = 0.3, miss: float = 0.05):
         self.rig, self.pixel_noise, self.jitter, self.miss = rig, pixel_noise, math.radians(jitter_deg), miss
+        # Bóng cắt mép ảnh (sát chân, đầu cúi hết cỡ): ball.rs vẫn nhận nếu phần trong ảnh đủ ô. Tắt (mặc định, như lúc train
+        # bản 1–3d) thì cần tâm bóng nằm trong ảnh: ở 0,09–0,13 m mô hình không thấy bóng dù ảnh render 85° thấy 100%
+        # (check_kick_view.py). Bài RealV3e bật.
+        self.edge_partial = False
 
     def ball(self, ball_w, robot_xy, cam_pos, cam_quat, plane_z):
         u, v, depth = self.rig.project(ball_w, cam_pos, cam_quat)
         fx, _, _, _ = self.rig.intrinsics()
         radius = fx * BALL_R / depth.clamp_min(1e-3)
-        inside = (depth > 0.05) & (u >= 0) & (u < GRID_W) & (v >= 0) & (v < GRID_H)
-        big = math.pi * radius**2 >= MIN_CELLS
+        if self.edge_partial:
+            # Như detect_ball (ball.rs) trên phần đĩa còn trong ảnh: khung bao của đĩa ∩ ảnh, bán kính = nửa cạnh dài hơn, tâm lùi
+            # từ mép không bị cắt vào trong. Tâm ngoài mép thì ước lượng lệch như trên ảnh thật.
+            r = radius
+            vt, vb = (v - r).clamp(0, GRID_H), (v + r).clamp(0, GRID_H)
+            hw = (r**2 - (torch.minimum(torch.maximum(v, vt), vb) - v) ** 2).clamp_min(0).sqrt()  # nửa bề ngang ở hàng rộng nhất
+            ul, ur = (u - hw).clamp(0, GRID_W), (u + hw).clamp(0, GRID_W)
+            hh = (r**2 - (torch.minimum(torch.maximum(u, ul), ur) - u) ** 2).clamp_min(0).sqrt()
+            vt, vb = (v - hh).clamp(0, GRID_H), (v + hh).clamp(0, GRID_H)
+            bw, bh = ur - ul, vb - vt
+            disk = (math.pi * r**2).clamp_min(1e-6)
+            area = disk
+            for d in (-u, u - GRID_W, -v, v - GRID_H):  # mỗi mép: d > 0 là tâm ở ngoài mép; giữ phần viên phân bên trong ảnh
+                d = torch.maximum(torch.minimum(d, r), -r)
+                area = area * (r**2 * torch.acos(d / r.clamp_min(1e-6)) - d * (r**2 - d**2).clamp_min(0).sqrt()) / disk
+            inside = (depth > 0.05) & (bw > 0) & (bh > 0)
+            big = (area >= MIN_CELLS) & (area / (bw * bh).clamp_min(1e-6) >= 0.45)
+            rad = torch.maximum(bw, bh) / 2
+            u = torch.where(ul <= 0, ur - rad, torch.where(ur >= GRID_W, ul + rad, 0.5 * (ul + ur)))
+            v = torch.where(vt <= 0, vb - rad, torch.where(vb >= GRID_H, vt + rad, 0.5 * (vt + vb)))
+        else:
+            inside = (depth > 0.05) & (u >= 0) & (u < GRID_W) & (v >= 0) & (v < GRID_H)
+            big = math.pi * radius**2 >= MIN_CELLS
         near = torch.linalg.norm(ball_w[:, :2] - robot_xy, dim=-1) <= MAX_RANGE_M
         seen = inside & big & near & (torch.rand_like(u) >= self.miss)
         noise = torch.randn(u.shape[0], 2, device=u.device) * self.pixel_noise

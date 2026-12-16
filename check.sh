@@ -10,4 +10,4 @@ docker run --rm --device nvidia.com/gpu=all --shm-size 8g -e ACCEPT_EULA=Y -e PR
   -v "$HOME/Documents/Codex/simready":/simready:ro -v "$HOME/Documents/Codex/simready_static":/simready_static:ro \
   --entrypoint /opt/isaaclab-venv/bin/python isaac-lab-main:3.0.0 \
   /workspace/isaaclab/source/isaaclab_tasks/isaaclab_tasks/contrib/microduck_course/"$script" "$@" 2>&1 \
-  | grep -E "^\[(HEAD|CAM|PERC|SENS|REAL|GAZE|EVAL|POLLEN|EXPORT|INTENT)\]|Traceback|Error" -A3
+  | grep -E "^\[(HEAD|CAM|PERC|SENS|REAL|GAZE|EVAL|POLLEN|EXPORT|INTENT|KICK)\]|Traceback|Error" -A3

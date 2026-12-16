@@ -65,9 +65,12 @@ class perceive(ManagerTermBase):
         n = env.num_envs
         self.camera = "head_cam" in env.scene.sensors
         self.hfov_choices = (float(os.environ.get("REAL_CAM_HFOV", "62")),) if self.camera else HFOV_DEG
+        if not self.camera and "hfov_choices" in cfg.params:  # bài RealV3e: (72, 85), camera thật face-board-v1 và duck-sim
+            self.hfov_choices = tuple(cfg.params["hfov_choices"])
         self.rig = CameraRig(env, n, self.device)
         self.rig.pitch_offset_range = tuple(cfg.params.get("pitch_offset_range", (0.0, 0.0)))  # bài RealV2: (-3, 1)
         self.model = SensorModel(self.rig)
+        self.model.edge_partial = bool(cfg.params.get("edge_partial", False))  # bài RealV3e: bóng cắt mép ảnh vẫn thấy
         self.est = Estimator(n, self.device, FIELD_X)
         self.oracle_gaze = False  # check_real.py: đầu nhìn theo bóng thật để đo sai số ở mọi khoảng cách
         posts = [(FIELD_X, -GOAL_HALF_W), (FIELD_X, GOAL_HALF_W), (-FIELD_X, -GOAL_HALF_W), (-FIELD_X, GOAL_HALF_W)]
@@ -92,7 +95,7 @@ class perceive(ManagerTermBase):
         self.rig.reset(ids, self.hfov_choices)
         self.est.reset(ids)
 
-    def __call__(self, env, pitch_offset_range=(0.0, 0.0)):  # tham số đã đọc lúc dựng (CameraRig.reset dùng)
+    def __call__(self, env, pitch_offset_range=(0.0, 0.0), hfov_choices=HFOV_DEG, edge_partial=False):  # đã đọc lúc dựng
         dt = env.step_dt
         origin = env.scene.env_origins
         robot = env.scene["robot"]
@@ -232,7 +235,7 @@ def head_state(env):
 def skill_state(env):
     """Đang đứng chờ hoặc đang sút, thời gian nghỉ còn lại (0..1), đang ngã."""
     t = env.action_manager.get_term("joint_pos")
-    busy = (t.mode == PollenRuntimeAction.PREP) | (t.mode == t.KICK)
+    busy = (t.mode == PollenRuntimeAction.PREP) | (t.mode == PollenRuntimeAction.READY) | (t.mode == t.KICK)
     rest = ((t.kick_ready_at - t.clock) / (t.cfg.kick_s + t.cfg.kick_cooldown_s)).clamp(0.0, 1.0)
     return torch.stack((busy.float(), rest, (t.mode == t.DOWN).float()), -1)
 
@@ -435,6 +438,22 @@ class MicroDuckSoccerRealV3dEnvCfg(MicroDuckSoccerRealV3cEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.actions.joint_pos.kick_memory_s = 1.5
+
+
+@configclass
+class MicroDuckSoccerRealV3eEnvCfg(MicroDuckSoccerRealV3dEnvCfg):
+    """Bản 3e: sút kiểu soccer.rs. Đứng nhìn bóng 0,4 s, chỉ đi tiếp nếu vừa thấy bóng (0,35 s), rồi đầu về giữa 0,6 s mới
+    sút (mạng sút của Pollen bắt đầu khi đầu còn cúi thì bóng không đi: check_kicks.py 0/32); mô hình cảm biến thấy cả
+    bóng cắt mép ảnh như ball.rs (ở điểm sút 0,09 m ảnh render 85° thấy 100%, mô hình cũ 0%); góc nhìn 72° hoặc 85°
+    (duck-sim và camera GC2093 của face-board-v1); bóng lăn có lực cản 0,4–1,2 /s (cú sút đi 1,1–3 m; duck-sim 1,2 m)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.ball.params = {"pitch_offset_range": (-3.0, 1.0), "hfov_choices": (72.0, 85.0), "edge_partial": True}
+        a = self.actions.joint_pos
+        a.prep_look, a.kick_confirm_s, a.ball_damping = True, 0.35, (0.4, 1.2)
+        a.prep_s, a.ready_s = 0.5, 0.6  # nhìn bóng 0,5 s rồi đầu về giữa 0,6 s (soccer.rs: settle 300 ms, ready 600 ms)
+        a.still_m, a.still_window_s = 0.015, 0.2  # bóng phải đứng yên lúc nhìn (check_kicks.py: bóng trôi 6 cm khi chờ)
 
 
 @configclass

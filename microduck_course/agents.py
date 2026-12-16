@@ -145,3 +145,15 @@ class SoccerRealV3dPPORunnerCfg(SoccerRealV3PPORunnerCfg):
     resume = True
     load_run = "2026-12-16_05-32-33_v3c"
     load_checkpoint = "model_1600.pt"
+
+
+@configclass
+class SoccerRealV3ePPORunnerCfg(SoccerRealV3PPORunnerCfg):
+    """Bản 3e train tiếp từ v3d (vòng 3100): sút kiểu soccer.rs (nhìn bóng, bóng đứng yên, đầu về giữa rồi sút), mắt thấy bóng
+    sát chân như ball.rs, bóng có lực cản (RealV3e)."""
+
+    max_iterations = 2500
+    run_name = "v3e"
+    resume = True
+    load_run = "2026-12-16_05-52-37_v3d"
+    load_checkpoint = "model_3100.pt"
