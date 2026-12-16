@@ -103,6 +103,16 @@ gym.register(
 )
 
 gym.register(
+    id="IsaacContrib-Soccer-RealV3-MicroDuck",
+    entry_point=f"{__name__}.soccer_rl:HierarchicalRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.real_env_cfg:MicroDuckSoccerRealV3EnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents:SoccerRealV3PPORunnerCfg",
+    },
+)
+
+gym.register(
     id="IsaacContrib-Soccer-RealCam-MicroDuck",
     entry_point=f"{__name__}.soccer_rl:HierarchicalRLEnv",
     disable_env_checker=True,

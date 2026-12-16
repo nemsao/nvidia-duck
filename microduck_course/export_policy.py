@@ -22,15 +22,16 @@ from isaaclab.app import add_launcher_args, launch_simulation
 import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 
-TASK = "IsaacContrib-Soccer-Real-MicroDuck"
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", required=True)
+parser.add_argument("--task", default="IsaacContrib-Soccer-Real-MicroDuck", help="bài lấy quan sát (não bản 3: RealV3, 25 chiều)")
 parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--steps", type=int, default=200, help="số bước lấy quan sát (64 sân × 200 = 12.800 mẫu)")
 add_launcher_args(parser)
 parser.set_defaults(device=None, visualizer=["none"])
 args, hydra_args = setup_preset_cli(parser, None)
 sys.argv = [sys.argv[0]] + hydra_args
+TASK = args.task
 
 env_cfg, agent_cfg = resolve_task_config(TASK, "rsl_rl_cfg_entry_point")
 env_cfg.scene.num_envs = args.num_envs

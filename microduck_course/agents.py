@@ -104,3 +104,11 @@ class SoccerRealV2PPORunnerCfg(SoccerRealPPORunnerCfg):
 
     max_iterations = 4000
     run_name = "v2"
+
+
+@configclass
+class SoccerRealV3PPORunnerCfg(SoccerRealPPORunnerCfg):
+    """Bản 3 của não bài Real, train từ đầu (real_env_cfg: RealV3 — não tự xin sút, thưởng bàn thắng từ cú sút)."""
+
+    max_iterations = 4000
+    run_name = "v3"

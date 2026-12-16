@@ -32,6 +32,7 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self._queue = torch.zeros(cfg.max_delay_steps + 1, n, 3, device=self.device)
         self._delay = torch.ones(n, dtype=torch.long, device=self.device)
         self._gaze_goal = torch.zeros(n, dtype=torch.bool, device=self.device)
+        self._kick_want = torch.zeros(n, dtype=torch.bool, device=self.device)
         self.head_cmd = torch.zeros(n, 4, device=self.device)  # neck_pitch, head_pitch, head_yaw, head_roll (so với tư thế gốc)
         self._body_cmd = torch.zeros(n, 6, device=self.device)
         self.kicks_started = torch.zeros(n, device=self.device)
@@ -46,10 +47,16 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         cfg.low_level_observations.body_pose_commands.func = lambda dummy_env: self._body_cmd
         cfg.low_level_observations.body_pose_commands.params = dict()
 
+    @property
+    def action_dim(self) -> int:
+        return 5 if self.cfg.kick_action else 4  # bài RealV3: hành động thứ 5 > 0 là não xin sút
+
     def process_actions(self, actions: torch.Tensor):
         self._raw_actions[:] = actions
         self._target[:] = torch.clamp(actions[:, :3], -1.0, 1.0) * self._scale
         self._gaze_goal[:] = actions[:, 3] > 0.0
+        if self.cfg.kick_action:
+            self._kick_want[:] = actions[:, 4] > 0.0
 
     def _update_skills(self, dt: float):
         c = self.cfg
@@ -84,7 +91,10 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
             err = torch.stack((rel[:, 0] - spot[0], rel[:, 1].abs() - spot[1]), -1).abs()
             in_spot = (err <= tol).all(-1)
             loose = (err <= 2 * tol).all(-1)
-            start = (self.mode == self.WALK) & (self.clock >= self.kick_ready_at) & in_spot & fresh & facing
+            # Luật của soccer.rs đòi hướng bóng → khung lệch <= kick_heading_deg; bài RealV3 để não tự xin sút (tự căn hướng,
+            # tự bù độ lệch của chân trái), runtime chỉ còn đòi bóng nằm đúng điểm sút và vừa thấy.
+            aim = self._kick_want if c.kick_action else facing
+            start = (self.mode == self.WALK) & (self.clock >= self.kick_ready_at) & in_spot & fresh & aim
             self.kick_foot = torch.where(start, (rel[:, 1] < 0).long(), self.kick_foot)  # bóng bên phải → chân phải
             self.mode = torch.where(start, self.PREP, self.mode)
             self.mode_time = torch.where(start, 0.0, self.mode_time)
@@ -152,6 +162,7 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self.head_cmd[ids] = 0.0
         self._delay[ids] = torch.randint(1, self.cfg.max_delay_steps + 1, (k,), device=self.device)
         self._fresh[ids] = True
+        self._kick_want[ids] = False
 
 
 @configclass
@@ -174,6 +185,7 @@ class PollenRuntimeActionCfg(soccer_rl.HighLevelVelocityActionCfg):
     sweep_yaw: float = 1.0
     sweep_pitch: float = 0.3
     sweep_period_s: float = 4.0
+    kick_action: bool = False  # bài RealV3: thêm hành động thứ 5 để não tự xin sút (bỏ điều kiện hướng kick_heading_deg)
     robotd_targets: bool = False  # góc đặt khớp như robotd trên robot thật (eval_soccer.py --robotd_targets)
     walk_action_scale: float = 0.9  # policy.action_scale khi đi (robotd.toml); lúc đứng robotd dùng 1,0
     head_lowpass: float = 0.5  # policy.head_lowpass

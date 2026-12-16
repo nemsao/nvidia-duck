@@ -41,8 +41,10 @@ parser.add_argument("--stress", action="store_true", help="điều kiện khắc
                     "góc nhìn 62°, ma sát chân 0,4-1,6")
 parser.add_argument("--robotd_targets", type=float, default=None, metavar="SCALE",
                     help="góc đặt khớp như robotd trên robot thật: tác động nhân SCALE (0,9 khi đi), lọc đầu 0,5 / chân 0,7")
-parser.add_argument("--cam_pitch_offset", type=float, default=0.0, metavar="DEG",
-                    help="lệch chúc cố định của camera (độ; -2 = đầu chúc thêm 2° mà robotd không thấy, như duck-sim)")
+parser.add_argument("--cam_pitch_offset", type=float, default=None, metavar="DEG",
+                    help="lệch chúc cố định của camera (độ; -2 = đầu chúc thêm 2° mà robotd không thấy, như duck-sim; 0 = bỏ "
+                    "độ chúc ngẫu nhiên của bài RealV2/V3)")
+parser.add_argument("--kick_action", action="store_true", help="não có hành động thứ 5 xin sút (não bản 3) trên bài khác RealV3")
 add_launcher_args(parser)
 parser.set_defaults(device=None, visualizer=["none"])
 args, hydra_args = setup_preset_cli(parser, None)
@@ -66,6 +68,8 @@ if args.stress:
 if args.robotd_targets is not None:
     env_cfg.actions.joint_pos.robotd_targets = True
     env_cfg.actions.joint_pos.walk_action_scale = args.robotd_targets
+if args.kick_action:
+    env_cfg.actions.joint_pos.kick_action = True
 args.device = env_cfg.sim.device
 
 with launch_simulation(env_cfg, args):
@@ -97,7 +101,7 @@ with launch_simulation(env_cfg, args):
         p.rig.bias_deg = 2 * p.rig.bias_deg
         p.est.scale_err, p.est.yaw_bias_deg_s = 2 * p.est.scale_err, 2 * p.est.yaw_bias_deg_s
         p.est.noise_v, p.est.noise_w = 2 * p.est.noise_v, 2 * p.est.noise_w
-    if args.cam_pitch_offset:
+    if args.cam_pitch_offset is not None:
         u.perception.rig.pitch_offset_range = (args.cam_pitch_offset, args.cam_pitch_offset)
     camera = ball_sl is not None and ball_sl.stop - ball_sl.start == 6  # ball_camera: vị trí, vận tốc, đang thấy, mất dấu
 
@@ -201,6 +205,7 @@ with launch_simulation(env_cfg, args):
         "stress": args.stress,
         "robotd_targets": args.robotd_targets,
         "cam_pitch_offset": args.cam_pitch_offset,
+        "kick_action": args.kick_action,
         "goal_rate": p,
         "goal_rate_se": math.sqrt(p * (1 - p) / max(int(done.sum()), 1)),
         "goal_rate_by_s": {f"{t:g}": share(goals & (seconds <= t + 1e-6)) for t in MARKS_S if t <= args.episode_s},

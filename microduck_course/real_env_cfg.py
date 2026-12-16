@@ -281,6 +281,35 @@ class ObservationsCfg:
 
 
 @configclass
+class kick_reward(ManagerTermBase):
+    """Thưởng cú sút (bài RealV3). Nhớ mỗi sân đã bao lâu từ lúc bắt đầu cú sút gần nhất (đọc kicks_started của tầng hành
+    động ở bước này, trước khi perceive xoá). kind = "goal": 1 khi bóng vào khung tấn công trong window_s sau cú sút;
+    kind = "shot": 1 vào lúc 0,6 s sau khi bắt đầu sút nếu bóng lăn nhanh hơn min_speed và đường thẳng của nó cắt miệng
+    khung tấn công."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.age = torch.full((env.num_envs,), 1e3, device=env.device)
+
+    def reset(self, env_ids=None):
+        self.age[slice(None) if env_ids is None else env_ids] = 1e3
+
+    def __call__(self, env, kind: str, window_s: float = 3.0, min_speed: float = 0.4):
+        started = env.action_manager.get_term("joint_pos").kicks_started > 0
+        before = self.age.clone()
+        self.age.copy_(torch.where(started, torch.zeros_like(self.age), self.age + env.step_dt))
+        if kind == "goal":
+            scored = soccer_rl.ball_crossed(env, GOAL_LINE, GOAL_HALF_W)
+            return (scored & (self.age <= window_s)).float()
+        ball, vel = soccer_rl._ball(env)
+        check = (before < 0.6) & (self.age >= 0.6)  # bóng vừa rời chân
+        ahead = vel[:, 0] > 0.1
+        y_at_line = ball[:, 1] + vel[:, 1] / vel[:, 0].clamp_min(0.1) * (GOAL_LINE - ball[:, 0])
+        on_target = ahead & (torch.linalg.norm(vel, dim=-1) >= min_speed) & (y_at_line.abs() < GOAL_HALF_W - BALL_R)
+        return (check & on_target).float()
+
+
+@configclass
 class RewardsCfg:
     scored = RewTerm(func=soccer_rl.ball_crossed, weight=100.0, params={"goal_line_x": GOAL_LINE, "half_width": GOAL_HALF_W})
     own_goal = RewTerm(func=soccer_rl.ball_crossed, weight=-100.0, params={"goal_line_x": -GOAL_LINE, "half_width": GOAL_HALF_W})
@@ -347,6 +376,26 @@ class MicroDuckSoccerRealV2EnvCfg(MicroDuckSoccerRealRobotdEnvCfg):
         super().__post_init__()
         self.observations.policy.ball.params = {"pitch_offset_range": (-3.0, 1.0)}
         self.rewards.own_goal.weight = -150.0
+
+
+@configclass
+class RewardsV3Cfg(RewardsCfg):
+    goal_after_kick = RewTerm(func=kick_reward, weight=100.0, params={"kind": "goal", "window_s": 3.0})
+    shot_on_target = RewTerm(func=kick_reward, weight=20.0, params={"kind": "shot", "min_speed": 0.4})
+
+
+@configclass
+class MicroDuckSoccerRealV3EnvCfg(MicroDuckSoccerRealV2EnvCfg):
+    """Bản 3: như RealV2, nhưng não tự xin sút (hành động thứ 5; runtime chỉ còn đòi bóng đúng điểm sút) và được thưởng thêm
+    khi sút: +100 nếu bàn đến trong 3 s sau cú sút, +20 cho cú sút có đường bóng hướng vào miệng khung. Cú sút của Pollen
+    bay 3,3 m với 1,35 m/s, chân phải lệch ±3°, chân trái lệch đều +12° (check_pollen.py --test kick): đủ để sút thẳng vào
+    khung từ khắp sân thay vì rê bóng."""
+
+    rewards: RewardsV3Cfg = RewardsV3Cfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.joint_pos.kick_action = True
 
 
 @configclass
