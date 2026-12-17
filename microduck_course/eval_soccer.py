@@ -49,6 +49,8 @@ parser.add_argument("--kick_action", action="store_true", help="não có hành �
 parser.add_argument("--kick_spot", type=float, nargs=4, default=None, metavar=("X", "Y", "TX", "TY"),
                     help="điểm sút và sai số (m), vd. 0.09 0.042 0.025 0.015 như bài RealV3c")
 parser.add_argument("--kick_memory", type=float, default=None, help="giây: sút được nếu thấy bóng trong ngần này (RealV3d: 1,5)")
+parser.add_argument("--ball_resistance", type=float, nargs=4, default=None, metavar=("K_LO", "K_HI", "A_LO", "A_HI"),
+                    help="lực cản bóng mỗi lượt: theo tỉ lệ k (1/s) và giảm tốc đều a (m/s²), vd. 0 1.2 0 0.8 như RealV3h")
 add_launcher_args(parser)
 parser.set_defaults(device=None, visualizer=["none"])
 args, hydra_args = setup_preset_cli(parser, None)
@@ -85,6 +87,9 @@ if args.kick_spot:
     env_cfg.actions.joint_pos.kick_tol = tuple(args.kick_spot[2:])
 if args.kick_memory is not None:
     env_cfg.actions.joint_pos.kick_memory_s = args.kick_memory
+if args.ball_resistance is not None:  # so não cũ trên vật lý bóng của bài mới
+    env_cfg.actions.joint_pos.ball_damping = tuple(args.ball_resistance[:2])
+    env_cfg.actions.joint_pos.ball_decel = tuple(args.ball_resistance[2:])
 args.device = env_cfg.sim.device
 
 with launch_simulation(env_cfg, args):
@@ -222,6 +227,7 @@ with launch_simulation(env_cfg, args):
         "cam_pitch_offset": args.cam_pitch_offset,
         "kick_action": args.kick_action,
         "runtime_from": args.runtime_from,
+        "ball_resistance": args.ball_resistance,
         "goal_rate": p,
         "goal_rate_se": math.sqrt(p * (1 - p) / max(int(done.sum()), 1)),
         "goal_rate_by_s": {f"{t:g}": share(goals & (seconds <= t + 1e-6)) for t in MARKS_S if t <= args.episode_s},
