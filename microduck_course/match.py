@@ -107,7 +107,8 @@ with launch_simulation(env_cfg, args):
             ball_ref, ball_since = ball_now.clone(), t_sim
         elif t_sim - ball_since > args.stuck_s:  # luật trọng tài của trận xem: bóng chết thì giao bóng lại
             print(f"[MATCH] {t_sim:7.1f} s  bóng nằm yên {args.stuck_s:.0f} s → giao bóng lại", flush=True)
-            obs, _ = env.reset()
+            with torch.inference_mode():  # trạng thái của mắt và runtime là tensor tạo trong inference_mode
+                obs, _ = env.reset()
             ball_ref, ball_since = env.scene["ball"].data.root_pos_w.torch[0, :2].clone(), t_sim
         if args.trace > 0 and (t_sim + 1e-6) % args.trace < env.step_dt:
             trace(env, t_sim)
