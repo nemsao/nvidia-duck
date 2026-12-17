@@ -1,0 +1,18 @@
+{
+ "checkpoint": "/workspace/isaaclab/logs/rsl_rl/microduck_soccer_real/2026-12-14_14-24-26/model_2999.pt",
+ "onnx": "/workspace/isaaclab/logs/rsl_rl/microduck_soccer_real/2026-12-14_14-24-26/exported/policy.onnx",
+ "onnx_inputs": [
+  "obs"
+ ],
+ "onnx_input_shape": [
+  1,
+  24
+ ],
+ "samples": 12800,
+ "max_abs_diff_jit": 1.1444091796875e-05,
+ "max_abs_diff_onnx": 1.1444091796875e-05,
+ "max_abs_diff_numpy": 1.1444091796875e-05,
+ "cpu_ms_per_step_1thread": 2.1983840665016032,
+ "numpy_ms_per_step": 0.014752302999113454,
+ "macs": 47408
+}
