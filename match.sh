@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Trận 1 đấu 1 giữa hai não bài Real (microduck_course/match.py), chạy nền trong container → xem ở http://<máy>:8097/
+#   ./match.sh <policy.npz vịt A trong logs/> <policy.npz vịt B trong logs/> [--speed 1] [--seconds 0]
+# Vịt A: nửa sân -x, đá vào khung vàng, não 5 hành động (RealV3h). Vịt B: nửa sân +x, đá vào khung xanh, não 4 hành
+# động (RealV2). Tỉ số: docker logs -f isaac-lab-match | grep MATCH
+a=${1:?policy.npz của vịt A}; b=${2:?policy.npz của vịt B}; shift 2
+here=$(cd "$(dirname "$0")" && pwd)
+logs="$HOME/Documents/Codex/isaaclab/logs"
+script=/workspace/isaaclab/source/isaaclab_tasks/isaaclab_tasks/contrib/microduck_course/match.py
+docker rm -f isaac-lab-match >/dev/null 2>&1 || true
+docker run -d --name isaac-lab-match --device nvidia.com/gpu=all --shm-size 4g -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y \
+  -w /workspace/isaaclab -p 8097:8080 \
+  -v "$logs":/workspace/isaaclab/logs \
+  -v "$here/microduck_course":/workspace/isaaclab/source/isaaclab_tasks/isaaclab_tasks/contrib/microduck_course:ro \
+  --entrypoint /opt/isaaclab-venv/bin/python isaac-lab-main:3.0.0 $script \
+  --brain_a "/workspace/isaaclab/logs/$a" --brain_b "/workspace/isaaclab/logs/$b" --viz viser "$@"

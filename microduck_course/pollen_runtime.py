@@ -47,6 +47,7 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         self.prep_stats = torch.zeros(8, device=self.device)
         self.gaze_enabled = True  # check_falls.py: tắt để so số lần ngã khi đầu đứng yên
         self.camera_hook = None  # real_env_cfg.perceive gắn vào: đặt camera theo đầu ở nhịp tầng dưới, ngay trước bước vật lý
+        self.perception = None  # mắt và trí nhớ của chính vịt này (real_env_cfg.perceive gắn vào); trận 1 vịt dùng env.perception
         head = torch.tensor([("neck" in j) or ("head" in j) for j in self._joint_term._joint_names], device=self.device)
         self._lowpass = torch.where(head, cfg.head_lowpass, cfg.legs_lowpass)
         self._prev_targets = torch.zeros(n, len(head), device=self.device)
@@ -92,7 +93,7 @@ class PollenRuntimeAction(soccer_rl.HighLevelVelocityAction):
         kicked = (self.mode == self.KICK) & (self.mode_time >= c.kick_s)
         self.mode = torch.where(kicked, self.WALK, self.mode)
         self.mode_time = torch.where(kicked, 0.0, self.mode_time)
-        p = getattr(self._env, "perception", None)
+        p = self.perception if self.perception is not None else getattr(self._env, "perception", None)
         if p is not None:
             if c.kick_action:  # não xin sút; runtime chỉ sút khi đường bóng dự đoán vào khung (trợ lý ngắm)
                 rel, fresh, facing = p.shot_view(c.shot_half_width, *c.kick_bias_deg, c.kick_memory_s, *c.kick_bias_slope,

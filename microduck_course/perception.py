@@ -39,8 +39,8 @@ MEMORY_S = 3.0  # quên bóng sau 3 s không thấy (memory_ms của Pollen)
 class CameraRig:
     """Tư thế camera ở đầu theo khâu jaw_soft (mỗi bước), góc nhìn và sai số tư thế đầu (mỗi lượt)."""
 
-    def __init__(self, env, num_envs: int, device):
-        self.robot = env.scene["robot"]
+    def __init__(self, env, num_envs: int, device, robot_name: str = "robot"):
+        self.robot = env.scene[robot_name]
         self.head = self.robot.find_bodies("jaw_soft")[0][0]
         self.n, self.device = num_envs, device
         self.offset = torch.tensor(CAM_POS, device=device).expand(num_envs, 3)

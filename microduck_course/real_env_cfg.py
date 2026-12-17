@@ -55,32 +55,46 @@ GOAL_MEMORY_S = 20.0  # tư thế sân trôi theo odometry; quá lâu không th�
 CAM_PATH = "{ENV_REGEX_NS}/Robot/trunk_base/HeadCam"
 
 
+def _pose(env, name: str = "robot"):
+    """Vị trí (x, y) trong sân và hướng của vịt name."""
+    robot = env.scene[name]
+    return robot.data.root_pos_w.torch[:, :2] - env.scene.env_origins[:, :2], robot.data.heading_w.torch
+
+
 class perceive(ManagerTermBase):
-    """Khối quan sát "ball" (khối đầu tiên của nhóm policy): mỗi bước chiến thuật chạy mắt và trí nhớ cho cả bài, lưu kết quả
-    vào env.perception rồi trả phần bóng: vị trí (2) và vận tốc (2) trong khung thân, thấy ở bước này, thời gian mất dấu / 3 s.
+    """Khối quan sát "ball" (khối đầu tiên của nhóm policy): mỗi bước chiến thuật chạy mắt và trí nhớ của một vịt, gắn vào
+    khối hành động của vịt đó (và env.perception với vịt "robot") rồi trả phần bóng: vị trí (2) và vận tốc (2) trong khung
+    thân, thấy ở bước này, thời gian mất dấu / 3 s. Tham số robot / action / mirror cho trận 1 đấu 1 (match_env_cfg.py):
+    vịt nào, khối hành động nào, và mirror = khung xanh (-x) là khung tấn công.
     """
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
         n = env.num_envs
+        self.robot_name = cfg.params.get("robot", "robot")
+        self.action_name = cfg.params.get("action", "joint_pos")
         self.camera = "head_cam" in env.scene.sensors
         self.hfov_choices = (float(os.environ.get("REAL_CAM_HFOV", "62")),) if self.camera else HFOV_DEG
         if not self.camera and "hfov_choices" in cfg.params:  # bài RealV3e: (72, 85), camera thật face-board-v1 và duck-sim
             self.hfov_choices = tuple(cfg.params["hfov_choices"])
-        self.rig = CameraRig(env, n, self.device)
+        self.rig = CameraRig(env, n, self.device, self.robot_name)
         self.rig.pitch_offset_range = tuple(cfg.params.get("pitch_offset_range", (0.0, 0.0)))  # bài RealV2: (-3, 1)
         self.model = SensorModel(self.rig)
         self.model.edge_partial = bool(cfg.params.get("edge_partial", False))  # bài RealV3e: bóng cắt mép ảnh vẫn thấy
         self.est = Estimator(n, self.device, FIELD_X)
         self.oracle_gaze = False  # check_real.py: đầu nhìn theo bóng thật để đo sai số ở mọi khoảng cách
         posts = [(FIELD_X, -GOAL_HALF_W), (FIELD_X, GOAL_HALF_W), (-FIELD_X, -GOAL_HALF_W), (-FIELD_X, GOAL_HALF_W)]
+        if cfg.params.get("mirror", False):  # khung tấn công (hai cột đầu) là khung xanh ở -x
+            posts = [(-x, -y) for x, y in posts]
         self.posts = torch.tensor([(x, y, 0.0) for x, y in posts], device=self.device)
         self.ball_obs = torch.zeros(n, 6, device=self.device)
         self.goal_obs = torch.zeros(n, 6, device=self.device)
         self.odom_obs = torch.zeros(n, 3, device=self.device)
         self.last = {}  # đo được ở bước này (để kiểm định)
         self.rig.reset(slice(None), self.hfov_choices)
-        env.perception = self
+        if self.action_name == "joint_pos":
+            env.perception = self
+        env.action_manager.get_term(self.action_name).perception = self
         if self.camera:
             # Camera ở đầu phải theo đầu sát lúc chụp: đặt trễ một bước chiến thuật (0,1 s) thì khi đầu quay nhanh, chỗ đặt
             # camera cũ đã nằm trong vỏ đầu. Tầng hành động gọi hàm này ở nhịp tầng dưới (trễ tối đa 20 ms).
@@ -88,18 +102,19 @@ class perceive(ManagerTermBase):
                 cam_pos, cam_quat = self.rig.pose()
                 env.scene["head_cam"].set_world_poses(cam_pos, cam_quat, convention="world")
 
-            env.action_manager.get_term("joint_pos").camera_hook = follow
+            env.action_manager.get_term(self.action_name).camera_hook = follow
 
     def reset(self, env_ids=None):
         ids = slice(None) if env_ids is None else env_ids
         self.rig.reset(ids, self.hfov_choices)
         self.est.reset(ids)
 
-    def __call__(self, env, pitch_offset_range=(0.0, 0.0), hfov_choices=HFOV_DEG, edge_partial=False):  # đã đọc lúc dựng
+    def __call__(self, env, pitch_offset_range=(0.0, 0.0), hfov_choices=HFOV_DEG, edge_partial=False, robot="robot",
+                 action="joint_pos", mirror=False):  # tham số đã đọc lúc dựng
         dt = env.step_dt
         origin = env.scene.env_origins
-        robot = env.scene["robot"]
-        pos, yaw = soccer_rl._robot(env)
+        robot = env.scene[self.robot_name]
+        pos, yaw = _pose(env, self.robot_name)
         robot_w = pos + origin[:, :2]
         self.odom_obs = self.est.step_odometry(
             robot.data.root_lin_vel_b.torch[:, :2], robot.data.root_ang_vel_b.torch[:, 2], dt
@@ -167,7 +182,7 @@ class perceive(ManagerTermBase):
             ),
             -1,
         )
-        term = env.action_manager.get_term("joint_pos")
+        term = env.action_manager.get_term(self.action_name)
         env.drill_kicks = term.kicks_started.clone()  # eval_soccer.py đếm cú sút qua tên này
         term.kicks_started.zero_()
         return self.ball_obs
@@ -217,28 +232,38 @@ class perceive(ManagerTermBase):
         return target, known, height
 
 
-def ball_obs(env):
-    return env.perception.ball_obs
+def ball_obs(env, action: str = "joint_pos"):
+    return env.action_manager.get_term(action).perception.ball_obs
 
 
-def goal_obs(env):
+def goal_obs(env, action: str = "joint_pos"):
     """Tâm khung thành tấn công (2) và hướng trục +x của sân (2) trong khung thân, thấy cột ở bước này, thời gian / 20 s."""
-    return env.perception.goal_obs
+    return env.action_manager.get_term(action).perception.goal_obs
 
 
-def odom_obs(env):
+def odom_obs(env, action: str = "joint_pos"):
     """Vận tốc thân đo được (vx, vy, wz), có sai tỷ lệ và nhiễu như odometry."""
-    return env.perception.odom_obs
+    return env.action_manager.get_term(action).perception.odom_obs
 
 
-def head_state(env):
-    term = env.action_manager.get_term("joint_pos")
+def head_state(env, action: str = "joint_pos"):
+    term = env.action_manager.get_term(action)
     return term.head_cmd[:, 1:3] / torch.tensor((1.1, 1.4), device=env.device)
 
 
-def skill_state(env):
+def term_last_action(env, action: str = "joint_pos"):
+    """Hành động trước của riêng khối action (bằng mdp.last_action khi bài chỉ có một khối)."""
+    am, start = env.action_manager, 0
+    for name, dim in zip(am.active_terms, am.action_term_dim):
+        if name == action:
+            return am.action[:, start : start + dim]
+        start += dim
+    raise KeyError(action)
+
+
+def skill_state(env, action: str = "joint_pos"):
     """Đang đứng chờ hoặc đang sút, thời gian nghỉ còn lại (0..1), đang ngã."""
-    t = env.action_manager.get_term("joint_pos")
+    t = env.action_manager.get_term(action)
     busy = (t.mode == PollenRuntimeAction.PREP) | (t.mode == PollenRuntimeAction.READY) | (t.mode == t.KICK)
     rest = ((t.kick_ready_at - t.clock) / (t.cfg.kick_s + t.cfg.kick_cooldown_s)).clamp(0.0, 1.0)
     return torch.stack((busy.float(), rest, (t.mode == t.DOWN).float()), -1)
