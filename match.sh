@@ -3,8 +3,11 @@
 #   ./match.sh <policy.npz vịt A trong logs/> <policy.npz vịt B trong logs/> [--speed 1] [--seconds 0]
 # Bản RTX (nhà kho mẫu NVIDIA, camera truyền hình OVRTX → http://<máy>:8098/):
 #   ./match.sh <A> <B> --task IsaacContrib-Soccer-MatchRtx-MicroDuck     (MATCH_SPP, MATCH_DOME, MATCH_TV, MATCH_ROOM_POS)
-# Nhà kho "chỉ để nhìn" logs/usd_cache/warehouse_visual.usda: tải Simple_Warehouse/warehouse.usd bằng
-# isaaclab.utils.assets.retrieve_file_path(download_dir=logs/usd_cache) rồi xoá các API va chạm (xem match_env_cfg.py).
+# Nhà kho "chỉ để nhìn" logs/usd_cache/warehouse_visual.usda (tạo một lần, khoảng 1 phút):
+#   docker run --rm -v "$HOME/Documents/Codex/isaaclab/logs":/workspace/isaaclab/logs -v "$PWD/microduck_course":/mc:ro \
+#     --entrypoint /opt/isaaclab-venv/bin/python isaac-lab-main:3.0.0 /mc/make_room_visual.py
+# Lần đầu chạy bản RTX mất khoảng 7 phút khởi động (nạp nhà kho, dịch shader), sau đó chạy đúng thời gian thật.
+# Xem từ ngoài mạng: cloudflared tunnel --no-autoupdate --url http://localhost:8098 (link *.trycloudflare.com tạm thời).
 # Vịt A: nửa sân -x, đá vào khung vàng, não 5 hành động (RealV3h). Vịt B: nửa sân +x, đá vào khung xanh, não 4 hành
 # động (RealV2). Tỉ số: docker logs -f isaac-lab-match | grep MATCH
 a=${1:?policy.npz của vịt A}; b=${2:?policy.npz của vịt B}; shift 2
