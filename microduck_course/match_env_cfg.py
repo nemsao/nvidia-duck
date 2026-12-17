@@ -9,12 +9,16 @@ Hai vịt va chạm toàn thân với nhau và với bóng. Mắt của cả hai
 """
 
 import copy
+import os
 
+import isaaclab.sim as sim_utils
+from isaaclab.assets import AssetBaseCfg
 from isaaclab.envs import mdp
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
+from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 from isaaclab.utils.configclass import configclass
 
 from .real_env_cfg import (
@@ -94,3 +98,60 @@ class MicroDuckSoccerMatchEnvCfg(MicroDuckSoccerRealV3hEnvCfg):
             mode="reset",
             params={"position_range": (0.0, 0.0), "velocity_range": (0.0, 0.0), "asset_cfg": SceneEntityCfg("robot_b")},
         )
+
+
+# Bản "chỉ để nhìn" của môi trường mẫu NVIDIA (Isaac assets 6.3, Simple_Warehouse/warehouse.usd): tham chiếu bản tải về
+# trong logs/usd_cache và xoá 781 API va chạm (không có vật động hay khớp), để vật lý Newton của sân không đổi. Sàn trống
+# khoảng 16 x 20 m quanh gốc, kệ hàng dọc hai tường. Tạo lại: xem ghi chú lệnh trong match.sh.
+ROOM_USD = os.environ.get("MATCH_ROOM_USD", "/workspace/isaaclab/logs/usd_cache/warehouse_visual.usda")
+# Camera truyền hình sau đường biên dọc -y, thấp và lùi xa để thấy kệ hàng phía sau; MATCH_TV="ex,ey,ez,tx,ty,tz" đổi.
+TV = [float(v) for v in os.environ.get("MATCH_TV", "0,-4.6,1.3,0,0.6,0.15").split(",")]
+TV_EYE, TV_TARGET = tuple(TV[:3]), tuple(TV[3:])
+
+
+@configclass
+class MicroDuckSoccerMatchRtxEnvCfg(MicroDuckSoccerMatchEnvCfg):
+    """Trận 1 đấu 1 đặt giữa một nhà kho mẫu của NVIDIA, xem bằng một camera truyền hình render RTX (OVRTX, không cần Kit).
+    Nhà kho chỉ để nhìn: sân, hai vịt và bóng vẫn chạy vật lý Newton như bản thường. Đèn theo đơn vị vật lý của RTX (đèn
+    của bản thường chỉnh cho renderer Newton của camera ở đầu vịt). Viser: cổng 8080 sân 3D, cổng 8081 hình camera RTX."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        import torch
+        from isaaclab_ov.renderers import OVRTXRendererCfg
+
+        from isaaclab.sensors import CameraCfg
+        from isaaclab.utils.math import create_rotation_matrix_from_view, quat_from_matrix
+
+        x, y = (float(v) for v in os.environ.get("MATCH_ROOM_POS", "0,0").split(","))
+        # Nâng 0,3 mm: sàn nhà kho trùng mặt đất của bài ở z = 0 thì RTX vẽ lốm đốm lẫn hai bề mặt.
+        self.scene.room = AssetBaseCfg(
+            prim_path="/World/Room", spawn=sim_utils.UsdFileCfg(usd_path=ROOM_USD), init_state=AssetBaseCfg.InitialStateCfg(pos=(-x, -y, 3e-4))
+        )
+        view = create_rotation_matrix_from_view(torch.tensor([TV_EYE]), torch.tensor([TV_TARGET]), up_axis="Z")
+        self.scene.tv_cam = CameraCfg(
+            prim_path="{ENV_REGEX_NS}/TvCam",
+            update_period=0.1,
+            height=720,
+            width=1280,
+            data_types=["rgb"],
+            offset=CameraCfg.OffsetCfg(pos=TV_EYE, rot=tuple(quat_from_matrix(view)[0].tolist()), convention="opengl"),
+            spawn=sim_utils.PinholeCameraCfg(focal_length=18.0, horizontal_aperture=20.955, clipping_range=(0.05, 80.0)),
+            renderer_cfg=OVRTXRendererCfg(),
+            # Path tracing thời gian thực, 1 mẫu mỗi điểm ảnh thì sàn nhà kho lấm tấm; thêm mẫu thì mịn hơn nhưng chậm hơn.
+            render_settings={"omni:rtx:rtpt:spp": ("Int", int(os.environ.get("MATCH_SPP", "8")))},
+        )
+        self.scene.sky_light.spawn.intensity = float(os.environ.get("MATCH_DOME", "0"))  # nhà kho tự có 17 đèn trần
+        self.scene.sun = None  # nhà kho có sẵn 17 đèn trần và một đèn mặt trời; Newton chỉ nhận một đèn mặt trời
+        self.viewer.eye, self.viewer.lookat = TV_EYE, TV_TARGET
+
+    def play_mode(self):
+        super().play_mode()
+        self.scene.grass.spawn.visual_material.diffuse_color = (0.03, 0.14, 0.04)  # RTX hiểu màu tuyến tính: màu cũ ra xanh bạc
+        from isaaclab.visualizers.visualizer_cfg import VisualizerCfg
+        from isaaclab_visualizers.viser.viser_visualizer_cfg import ViserBackendCfg
+
+        self.sim.visualizer_cfgs = [
+            VisualizerCfg(backend=ViserBackendCfg(port=8080)),
+            VisualizerCfg(backend=ViserBackendCfg(port=8081), streaming_view=True, streaming_sensor_prim_path="{ENV_REGEX_NS}/TvCam", streaming_envs=[0]),
+        ]

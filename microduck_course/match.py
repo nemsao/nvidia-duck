@@ -18,13 +18,17 @@ from isaaclab.app import add_launcher_args, launch_simulation
 import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 
-TASK = "IsaacContrib-Soccer-Match-MicroDuck"
 parser = argparse.ArgumentParser()
+parser.add_argument("--task", default="IsaacContrib-Soccer-Match-MicroDuck", help="bản RTX: IsaacContrib-Soccer-MatchRtx-MicroDuck")
 parser.add_argument("--brain_a", required=True, help="policy.npz của vịt A (5 hành động, bài RealV3h)")
 parser.add_argument("--brain_b", required=True, help="policy.npz của vịt B (4 hành động, bài RealV2)")
 parser.add_argument("--speed", type=float, default=1.0, help="tốc độ so với thời gian thật; 0 = nhanh nhất có thể")
 parser.add_argument("--seconds", type=float, default=0.0, help="dừng sau ngần này giây mô phỏng; 0 = chạy mãi")
 parser.add_argument("--stuck_s", type=float, default=15.0, help="bóng nằm yên (lệch < 2 cm) quá ngần này giây thì giao bóng lại")
+parser.add_argument("--snapshot", default=None, help="lưu ảnh (PNG) camera truyền hình của bản RTX ở --snapshot_at giây rồi dừng")
+parser.add_argument("--snapshot_at", type=float, default=5.0)
+parser.add_argument("--eye", type=float, nargs=6, default=None, metavar=("EX", "EY", "EZ", "LX", "LY", "LZ"),
+                    help="vị trí camera khung nhìn và điểm nhìn")
 parser.add_argument("--trace", type=float, default=0.0, help="in vị trí hai vịt, bóng và khung tấn công ước lượng mỗi ngần này giây")
 add_launcher_args(parser)
 parser.set_defaults(device=None)
@@ -33,9 +37,12 @@ sys.argv = [sys.argv[0]] + hydra_args
 
 import gymnasium as gym  # noqa: E402
 
+TASK = args.task
 env_cfg, _ = resolve_task_config(TASK, "")  # giải các preset của tầng đi bộ (cả của vịt B)
 env_cfg.play_mode()  # cỏ, vạch vôi, khung vàng / xanh
 env_cfg.scene.num_envs = 1
+if args.eye:
+    env_cfg.viewer.eye, env_cfg.viewer.lookat = tuple(args.eye[:3]), tuple(args.eye[3:])
 args.device = env_cfg.sim.device
 
 
@@ -110,6 +117,14 @@ with launch_simulation(env_cfg, args):
             with torch.inference_mode():  # trạng thái của mắt và runtime là tensor tạo trong inference_mode
                 obs, _ = env.reset()
             ball_ref, ball_since = env.scene["ball"].data.root_pos_w.torch[0, :2].clone(), t_sim
+        if args.snapshot and t_sim >= args.snapshot_at:
+            from PIL import Image
+
+            frame = (env.scene["tv_cam"].data.output["rgb"].torch[0, ..., :3].cpu().numpy() if "tv_cam" in env.scene.sensors
+                     else env.render())
+            Image.fromarray(frame).save(args.snapshot)
+            print(f"[MATCH] ảnh {frame.shape[1]}x{frame.shape[0]} → {args.snapshot}", flush=True)
+            break
         if args.trace > 0 and (t_sim + 1e-6) % args.trace < env.step_dt:
             trace(env, t_sim)
         if t_sim - last_print >= 30.0:
